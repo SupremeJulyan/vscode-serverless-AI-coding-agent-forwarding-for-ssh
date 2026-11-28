@@ -136,10 +136,15 @@ test('installs the bundled Node CLI and migrates Windows native launchers', asyn
     await writeFile(old, 'old binary');
     assert.equal(await installNodeCli(winRoot, 'win32', '2.0.4', source), win);
     assert.match(await readFile(win, 'utf8'), /node "%~dp0safs-cli.js" %\*/);
+    const winBin = join(winRoot, 'AppData', 'Local', 'SAFS', 'bin');
+    const bashLauncher = join(winBin, 'safs');
+    assert.match(await readFile(bashLauncher, 'utf8'), /cygpath -u/);
+    assert.equal(await nodeCliMatchesBundle(win, 'win32', source), true);
     assert.equal(await readFile(join(winRoot, 'AppData', 'Local', 'SAFS', 'bin', 'safs-cli.js'), 'utf8'), content);
     await assert.rejects(readFile(old), { code: 'ENOENT' });
     await removeNodeCli(winRoot, 'win32');
     await assert.rejects(readFile(win), { code: 'ENOENT' });
+    await assert.rejects(readFile(bashLauncher), { code: 'ENOENT' });
     await assert.rejects(readFile(join(winRoot, 'AppData', 'Local', 'SAFS', 'bin', 'safs-cli.js')), { code: 'ENOENT' });
   } finally { await rm(root, { recursive: true, force: true }); }
 });

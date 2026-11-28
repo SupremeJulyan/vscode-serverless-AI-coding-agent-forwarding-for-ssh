@@ -159,6 +159,29 @@ export function windowsUserPathRemovePlan(binDirectory: string): CommandPlan {
 }
 
 const windowsCliLauncher = '@echo off\r\nnode "%~dp0safs-cli.js" %*\r\n';
+const windowsBashLauncher = '#!/usr/bin/env bash\nexec node "$(cygpath -u "$(dirname "${BASH_SOURCE[0]}")")/safs-cli.js" "$@"\n';
+function windowsGitBashLauncherPath(binDirectory: string): string {
+  return path.join(binDirectory, 'safs');
+}
+
+async function installWindowsGitBashLauncher(binDirectory: string): Promise<void> {
+  const launcher = windowsGitBashLauncherPath(binDirectory);
+  const temporary = `${launcher}.${randomBytes(6).toString('hex')}.tmp`;
+  const previous = await readFile(launcher, 'utf8').catch((error) => {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return undefined;
+  });
+  if (previous !== undefined && previous !== windowsBashLauncher) {
+    throw new Error(`已有其他 safs 命令，未覆盖：${launcher}`);
+  }
+  await mkdir(path.dirname(launcher), { recursive: true });
+  try {
+    await writeFile(temporary, windowsBashLauncher, { mode: 0o755, flag: 'wx' });
+    await rename(temporary, launcher);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
 
 /** Verify payload and launcher, including legacy executables that shadow .cmd. */
 export async function nodeCliMatchesBundle(
@@ -171,6 +194,7 @@ export async function nodeCliMatchesBundle(
     if (!installed.equals(bundled)) return false;
     if (platform === 'win32') {
       if (await readFile(executable, 'utf8') !== windowsCliLauncher) return false;
+      if (await readFile(windowsGitBashLauncherPath(directory), 'utf8') !== windowsBashLauncher) return false;
       if (await lstat(path.join(directory, 'safs.exe')).then(() => true, () => false)) return false;
     }
     return true;
@@ -217,6 +241,7 @@ export async function installNodeCli(
     await rename(temporary, payload);
     if (platform === 'win32') {
       await rename(launcherTemporary, destination);
+      await installWindowsGitBashLauncher(directory);
       await rm(path.join(directory, 'safs.exe'), { force: true });
     } else { await chmod(destination, 0o755); }
   } finally {
@@ -276,10 +301,14 @@ export async function removeNodeCli(
   home: string, platform: NodeCliPlatform
 ): Promise<string> {
   const executable = globalNodeCli(home, platform);
+  const directory = path.dirname(executable);
   await Promise.all([
     rm(executable, { force: true }),
-    rm(path.join(path.dirname(executable), 'safs-cli.js'), { force: true }),
-    ...(platform === 'win32' ? [rm(path.join(path.dirname(executable), 'safs.exe'), { force: true })] : []),
+    rm(path.join(directory, 'safs-cli.js'), { force: true }),
+    ...(platform === 'win32' ? [
+      rm(path.join(directory, 'safs.exe'), { force: true }),
+      rm(windowsGitBashLauncherPath(directory), { force: true })
+    ] : []),
     rm(nodeCliConnectionPath(executable), { force: true }),
     ...(['agents', 'claude', 'codex', 'copilot'] as const).map((target) =>
       rm(globalNodeCliSkill(home, target), { recursive: true, force: true })
