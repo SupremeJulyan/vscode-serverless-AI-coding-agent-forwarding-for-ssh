@@ -277,8 +277,9 @@ test('uses only the unified cross-platform config path', async () => {
   assert.equal(
     manifest.contributes?.configuration?.properties?.['safs.agentBackendTimeoutMs']
       ?.default,
-    120000
+    0
   );
+  assert.equal(manifest.contributes?.configuration?.properties?.['safs.git.operationTimeoutMs']?.default, 0);
   const matches = manifest.contributes?.jsonValidation?.flatMap((item) => item.fileMatch ?? []);
   assert.deepEqual(matches, ['**/.safs/config.json']);
 });

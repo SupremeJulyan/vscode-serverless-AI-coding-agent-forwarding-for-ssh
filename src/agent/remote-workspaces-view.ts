@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { watch, type FSWatcher } from 'node:fs';
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
@@ -13,9 +13,6 @@ export const remoteWorkspacesViewId = 'safs.remoteWorkspaces';
 export class RemoteWorkspacesViewProvider implements vscode.TreeDataProvider<RemoteWorkspaceItem>, vscode.Disposable {
   private readonly emitter = new vscode.EventEmitter<RemoteWorkspaceItem | undefined>();
   readonly onDidChangeTreeData = this.emitter.event;
-  private treeView: vscode.TreeView<RemoteWorkspaceItem> | undefined;
-  private visibilityListener: vscode.Disposable | undefined;
-  private selectionSync: Promise<void> = Promise.resolve();
   private watcher: FSWatcher | undefined;
   private expiryTimer: NodeJS.Timeout | undefined;
   private watchRetryTimer: NodeJS.Timeout | undefined;
@@ -25,29 +22,6 @@ export class RemoteWorkspacesViewProvider implements vscode.TreeDataProvider<Rem
 
   constructor() {
     void this.startWatching();
-  }
-
-  attachView(view: vscode.TreeView<RemoteWorkspaceItem>): void {
-    this.visibilityListener?.dispose();
-    this.treeView = view;
-    this.visibilityListener = view.onDidChangeVisibility(({ visible }) => {
-      if (visible) this.syncFocusedSelection();
-    });
-    this.syncFocusedSelection();
-  }
-
-  // TreeView.reveal requires getParent, even for a flat tree.
-  getParent(): undefined { return undefined; }
-
-  private syncFocusedSelection(): void {
-    this.selectionSync = this.selectionSync.catch(() => undefined).then(async () => {
-      const view = this.treeView;
-      if (!view?.visible) return;
-      const focusedId = this.workspaces.find(record => record.focused)?.instanceId;
-      if (!focusedId || view.selection[0]?.id === focusedId) return;
-      const item = this.getChildren().find(candidate => candidate.id === focusedId);
-      if (item) await view.reveal(item, { select: true, focus: false });
-    }).catch(() => undefined);
   }
 
   getTreeItem(item: RemoteWorkspaceItem): vscode.TreeItem { return item; }
@@ -70,10 +44,7 @@ export class RemoteWorkspacesViewProvider implements vscode.TreeDataProvider<Rem
       .map(entry => entry.item);
   }
 
-  refresh(): void {
-    this.emitter.fire(undefined);
-    this.syncFocusedSelection();
-  }
+  refresh(): void { this.emitter.fire(undefined); }
 
   private refreshIfWorkspacesChanged(): void {
     const workspaces = discoverAgentWorkspaces();
@@ -91,7 +62,7 @@ export class RemoteWorkspacesViewProvider implements vscode.TreeDataProvider<Rem
       await mkdir(directory, { recursive: true, mode: 0o700 });
       this.watcher = watch(directory, () => {
         this.changeCheck = this.changeCheck.then(async () => {
-          await this.handleFocusRequests();
+          await this.handleWindowRequests();
           this.refreshIfWorkspacesChanged();
           this.scheduleExpiryCheck();
         }).catch(() => undefined);
@@ -101,7 +72,7 @@ export class RemoteWorkspacesViewProvider implements vscode.TreeDataProvider<Rem
         this.watcher = undefined;
         this.scheduleWatchRetry();
       });
-      await this.handleFocusRequests();
+      await this.handleWindowRequests();
       this.refreshIfWorkspacesChanged();
       this.scheduleExpiryCheck();
     } catch {
@@ -133,44 +104,58 @@ export class RemoteWorkspacesViewProvider implements vscode.TreeDataProvider<Rem
     }, Math.max(1, nextExpiry - Date.now() + 25));
   }
 
-  async focus(instanceId: string): Promise<void> {
+  focus(instanceId: string): Promise<void> {
+    return this.requestWindowAction(instanceId, 'focus');
+  }
+
+  close(item: RemoteWorkspaceItem): Promise<void> {
+    return this.requestWindowAction(item.record.instanceId, 'close');
+  }
+
+  private async requestWindowAction(instanceId: string, action: 'focus' | 'close'): Promise<void> {
     const records = discoverAgentWorkspaces();
     if (!records.some(record => record.instanceId === instanceId)) {
       throw new Error('该远程工作区已关闭或登记已过期。');
     }
     const directory = agentDiscoveryDirectory();
     await mkdir(directory, { recursive: true, mode: 0o700 });
-    const requestPath = path.join(directory, `focus-${randomUUID()}.json`);
-    await writeFile(requestPath, JSON.stringify({ instanceId, createdAt: Date.now() }), { mode: 0o600, flag: 'wx' });
+    const requestPath = path.join(directory, `${action}-${randomUUID()}.json`);
+    const temporary = requestPath + '.tmp';
+    try {
+      await writeFile(temporary, JSON.stringify({ instanceId, createdAt: Date.now() }), { mode: 0o600, flag: 'wx' });
+      await rename(temporary, requestPath);
+    } finally {
+      await rm(temporary, { force: true }).catch(() => undefined);
+    }
   }
 
-  private async handleFocusRequests(): Promise<void> {
+  private async handleWindowRequests(): Promise<void> {
     const directory = agentDiscoveryDirectory();
     let names: string[];
     try { names = await readdir(directory); } catch { return; }
     for (const name of names) {
-      if (!/^focus-[\w-]+\.json$/.test(name)) continue;
+      const action = /^(focus|close)-[\w-]+\.json$/.exec(name)?.[1];
+      if (!action) continue;
       const file = path.join(directory, name);
       let request: { instanceId?: unknown; createdAt?: unknown };
       try { request = JSON.parse(await readFile(file, 'utf8')); }
       catch { continue; }
-      if (typeof request.instanceId !== 'string' || typeof request.createdAt !== 'number') continue;
+      if (typeof request.instanceId !== 'string' || typeof request.createdAt !== 'number' || !Number.isFinite(request.createdAt)) continue;
       if (Date.now() - request.createdAt > 10_000 || request.createdAt > Date.now() + 5_000) {
         await rm(file, { force: true }).catch(() => undefined);
         continue;
       }
       const target = discoverAgentWorkspaces().find(record => record.instanceId === request.instanceId);
       if (!target || target.processId !== process.pid) continue;
-      await rm(file, { force: true }).catch(() => undefined);
-      // Run through VS Code's workbench so a WSL/Linux extension host focuses
-      // its owning Windows VS Code window instead of trying a Linux WM API.
-      await vscode.commands.executeCommand('workbench.action.focusWindow');
+      // Claim the request before invoking a workbench action in the owning window.
+      try { await unlink(file); } catch { continue; }
+      await vscode.commands.executeCommand(
+        action === 'close' ? 'workbench.action.closeWindow' : 'workbench.action.focusWindow'
+      );
     }
   }
 
   dispose(): void {
-    this.treeView = undefined;
-    this.visibilityListener?.dispose();
     this.watcher?.close();
     this.watcher = undefined;
     if (this.expiryTimer) clearTimeout(this.expiryTimer);

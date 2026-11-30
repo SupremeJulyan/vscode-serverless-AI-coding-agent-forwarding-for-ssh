@@ -113,7 +113,7 @@ export class AgentIpcRouter {
       throw new Error('Refusing to forward to the router itself');
     }
     this.options.log?.(`转发工具 ${name} 到 mount=${workspace.mountName}${agentName ? `，agent=${agentName}` : ''}`);
-    const forwardTimeoutMs = this.options.forwardTimeoutMs ?? 120_000;
+    const forwardTimeoutMs = this.options.forwardTimeoutMs ?? 0;
     const forwardStarted = performance.now();
     const result = await ipcRequest<any>(workspace.backendSocketPath, workspace.backendToken, 'operation', {
       operation: name, input: args, agentName, source: 'cli'

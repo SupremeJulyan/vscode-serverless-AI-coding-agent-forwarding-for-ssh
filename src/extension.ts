@@ -2727,7 +2727,7 @@ async function executeTerminalOnlyCommand(input: {
     );
   }
   const controller = new AbortController();
-  const commandTimeoutMs = settings().get<number>('agentBackendTimeoutMs', 120_000);
+  const commandTimeoutMs = settings().get<number>('agentBackendTimeoutMs', 0);
   let timedOut = false;
   const timeout = commandTimeoutMs > 0 ? setTimeout(() => {
     timedOut = true;
@@ -3626,7 +3626,7 @@ async function remoteWrite(input: {
     targetExists = existing !== undefined;
     if (existing && existing.size > maxCliTextBytes) {
       localBackup = await downloadMutationBackup(context, session, remotePath, existing,
-        settings().get<number>('agentBackendTimeoutMs', 120_000));
+        settings().get<number>('agentBackendTimeoutMs', 0));
     }
   }
   const snapshot = localBackup ?? await captureCliSnapshot(context, input.mountName, folder, 'remote_write', [remotePath]);
@@ -3713,7 +3713,7 @@ async function remoteEdit(input: {
   const uri = vscode.Uri.parse(folderUri(folder, entry.remotePath));
   const snapshot = context && entry.stat.size > maxCliTextBytes
     ? await downloadMutationBackup(context, session, entry.remotePath, entry.stat,
-      settings().get<number>('agentBackendTimeoutMs', 120_000))
+      settings().get<number>('agentBackendTimeoutMs', 0))
     : await captureCliSnapshot(context, input.mountName, folder, 'remote_edit', [entry.remotePath]);
   const saved = await provider.saveFile(uri, encoded, { create: false, overwrite: true }, false,
     currentWorkspacePath(folder), expectedVersion, context ? 'overwrite' : 'reject');
@@ -3788,7 +3788,7 @@ async function verifiedRemoteDestination(
 async function remoteDelete(input: {
   mountName: string; path: string; recursive?: boolean;
 }, context?: vscode.ExtensionContext): Promise<unknown> {
-  const timeoutMs = settings().get<number>('agentBackendTimeoutMs', 120_000);
+  const timeoutMs = settings().get<number>('agentBackendTimeoutMs', 0);
   const deadline = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
   const startedAt = Date.now();
   const { folder } = await mountAndFolder(input.mountName);
@@ -3956,7 +3956,7 @@ async function executeRemoteCommand(
     }
     const controller = new AbortController();
     const cancellation = token?.onCancellationRequested(() => controller.abort());
-    const commandTimeoutMs = settings().get<number>('agentBackendTimeoutMs', 120_000);
+    const commandTimeoutMs = settings().get<number>('agentBackendTimeoutMs', 0);
     let timedOut = false;
     const timeout = commandTimeoutMs > 0
       ? setTimeout(() => {
@@ -3998,7 +3998,7 @@ async function executeRemoteCommand(
     const cancellation = token?.onCancellationRequested(() => controller.abort());
     // 命令级超时：Agent 挂起时中止远端执行，避免命令在后台无限运行。
     // 与路由器的 forwardTimeoutMs 同源（safs.agentBackendTimeoutMs），保持一致。
-    const commandTimeoutMs = settings().get<number>('agentBackendTimeoutMs', 120_000);
+    const commandTimeoutMs = settings().get<number>('agentBackendTimeoutMs', 0);
     let timedOut = false;
     const timeout = commandTimeoutMs > 0
       ? setTimeout(() => {
@@ -4105,7 +4105,7 @@ async function pushRemoteRepositoryLocally(uri: vscode.Uri, git: RemoteGit, exte
     if (externalSignal?.aborted) controller.abort();
     git = git.withSignal(controller.signal);
     const cancelled = cancellation.onCancellationRequested(() => controller.abort());
-    const timeoutMs = configuration.get<number>('git.operationTimeoutMs', 600000);
+    const timeoutMs = configuration.get<number>('git.operationTimeoutMs', 0);
     const timeout = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
     try {
       await pushThroughLocalGit({
@@ -4181,7 +4181,7 @@ async function pullRemoteRepositoryLocally(uri: vscode.Uri, git: RemoteGit, exte
     if (externalSignal?.aborted) controller.abort();
     git = git.withSignal(controller.signal);
     const cancelled = cancellation.onCancellationRequested(() => controller.abort());
-    const timeoutMs = configuration.get<number>('git.operationTimeoutMs', 600000);
+    const timeoutMs = configuration.get<number>('git.operationTimeoutMs', 0);
     const timeout = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
     try {
       const result = await pullThroughLocalGit({
@@ -4278,7 +4278,7 @@ async function fetchRemoteRepositoryLocally(uri: vscode.Uri, git: RemoteGit, ext
     if (externalSignal?.aborted) controller.abort();
     git = git.withSignal(controller.signal);
     const cancelled = cancellation.onCancellationRequested(() => controller.abort());
-    const timeoutMs = configuration.get<number>('git.operationTimeoutMs', 600000);
+    const timeoutMs = configuration.get<number>('git.operationTimeoutMs', 0);
     const timeout = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
     try {
       const result = await fetchThroughLocalGit({
@@ -5429,7 +5429,7 @@ async function ensureAgentIpcRouter(
           await agentBackendToken(context),
           {
             log: (message) => logBackendMessage('Agent IPC Router', message),
-            forwardTimeoutMs: settings().get<number>('agentBackendTimeoutMs', 120_000)
+            forwardTimeoutMs: settings().get<number>('agentBackendTimeoutMs', 0)
           }
         );
         ipcRouter = router;
@@ -5563,7 +5563,7 @@ async function ensureAgentBackendServer(context: vscode.ExtensionContext): Promi
           );
           const localPaths = input.localPaths ?? [localPlaceholderPath(folder, lexicalWorkspaceRoot)];
           const sources = localPaths.map((localPath) => vscode.Uri.file(localPath));
-          const timeoutMs = settings().get<number>('agentBackendTimeoutMs', 120_000);
+          const timeoutMs = settings().get<number>('agentBackendTimeoutMs', 0);
           return {
             completed: await visualUpload(
               sources, mountName, remoteDirectory, realWorkspaceRoot, timeoutMs
@@ -5594,7 +5594,7 @@ async function ensureAgentBackendServer(context: vscode.ExtensionContext): Promi
           const localPath = path.join(localDirectory, name);
           await mkdir(localDirectory, { recursive: true });
           const uri = vscode.Uri.parse(remoteUri(mountName, resolved.path));
-          const timeoutMs = settings().get<number>('agentBackendTimeoutMs', 120_000);
+          const timeoutMs = settings().get<number>('agentBackendTimeoutMs', 0);
           return {
             completed: await visualDownload(uri, localPath, timeoutMs),
             remotePath: resolved.path,
@@ -5874,7 +5874,7 @@ async function configureGlobalCliConnection(
 ): Promise<void> {
   const agentHome = os.homedir();
   const cliPlatform = process.platform;
-  const forwardingTimeoutMs = settings().get<number>('agentBackendTimeoutMs', 120_000);
+  const forwardingTimeoutMs = settings().get<number>('agentBackendTimeoutMs', 0);
   const cliTimeoutMs = forwardingTimeoutMs > 0 ? forwardingTimeoutMs + 5_000 : 0;
   await writeCliConnectionFile(
     nodeCliConnectionPath(executable), routerSocketPath, routerToken, cliTimeoutMs
@@ -6597,15 +6597,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   const tree = new RemoteFoldersProvider(context);
   const remoteWorkspaces = new RemoteWorkspacesViewProvider();
-  const remoteWorkspacesTree = vscode.window.createTreeView(remoteWorkspacesViewId, {
-    treeDataProvider: remoteWorkspaces
-  });
-  remoteWorkspaces.attachView(remoteWorkspacesTree);
   context.subscriptions.push(
     remoteWorkspaces,
-    remoteWorkspacesTree,
+    vscode.window.registerTreeDataProvider(remoteWorkspacesViewId, remoteWorkspaces),
     vscode.commands.registerCommand('safs.focusRemoteWorkspace', async (instanceId: Parameters<RemoteWorkspacesViewProvider['focus']>[0]) => {
       try { await remoteWorkspaces.focus(instanceId); }
+      catch (error) { void notificationWindow.showErrorMessage(error instanceof Error ? error.message : String(error)); }
+    }),
+    vscode.commands.registerCommand('safs.closeRemoteWorkspace', async (item: Parameters<RemoteWorkspacesViewProvider['close']>[0]) => {
+      if (!item?.record?.instanceId) return;
+      try { await remoteWorkspaces.close(item); }
       catch (error) { void notificationWindow.showErrorMessage(error instanceof Error ? error.message : String(error)); }
     })
   );

@@ -190,7 +190,7 @@ async function invoke(configPath: string, request: Awaited<ReturnType<typeof par
   const config = JSON.parse(await readFile(configPath, 'utf8'));
   if (config.version !== 2 || typeof config.socketPath !== 'string' || typeof config.token !== 'string' || !config.token) throw new Error('Unsupported SAFS connection file');
   token = config.token;
-  const timeout = Number.isSafeInteger(config.timeoutMs) && config.timeoutMs >= 0 ? config.timeoutMs : 120000;
+  const timeout = Number.isSafeInteger(config.timeoutMs) && config.timeoutMs >= 0 ? config.timeoutMs : 0;
   try {
     const envelope = await ipcRequest<{ result?: unknown }>(config.socketPath, token, 'cli', request, { timeoutMs: timeout });
     if (!envelope || !('result' in envelope)) throw new Error('SAFS router returned no result');
