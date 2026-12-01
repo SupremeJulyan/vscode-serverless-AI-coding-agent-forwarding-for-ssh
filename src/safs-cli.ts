@@ -17,7 +17,7 @@ const allowed: Record<string, string[]> = {
   workspaces: [], 'current-file': [], list: ['path', 'limit', 'cursor'],
   read: ['offset', 'length', 'head', 'tail', 'start-line', 'line-count'],
   'find-text': ['path', 'query', 'mode'], 'find-name': ['path', 'name'], edit: ['path'],
-  write: ['path'], create: ['path', 'type', 'content'], delete: ['path'],
+  write: ['path'], create: ['path', 'type', 'content'], delete: ['path', 'force'],
   chmod: ['path', 'mode'], move: ['source-path', 'target-path'], upload: [], download: [],
   output: ['output-id', 'stream', 'offset', 'length'], exec: []
 };
@@ -33,7 +33,7 @@ const namedFields: Record<string, string> = {
   'source-path': 'sourcePath', 'target-path': 'targetPath'
 };
 const object = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
-const booleanOptions = new Set(['--compact', '--verbose', '--raw', '--allow-empty', '--append', '--overwrite', '--recursive']);
+const booleanOptions = new Set(['--compact', '--verbose', '--raw', '--allow-empty', '--append', '--overwrite', '--recursive', '--force']);
 function option(args: string[], flag: string): string | undefined {
   for (let i = 0; i < args.length && args[i] !== '--'; i++) {
     const arg = args[i];
@@ -110,8 +110,12 @@ async function parse(args: string[]) {
         assign('append', flag === '--append');
         continue;
       }
-      if ((verb === 'write' && flag === '--allow-empty') || (verb === 'delete' && ['-r', '--recursive'].includes(flag))) {
+      if ((verb === 'write' && flag === '--allow-empty')
+        || (verb === 'delete' && ['-r', '--recursive'].includes(flag))) {
         assign(verb === 'write' ? 'allowEmpty' : 'recursive', true); continue;
+      }
+      if (verb === 'delete' && ['-f', '--force'].includes(flag)) {
+        assign('force', true); continue;
       }
       if (flag === '--') {
         if (verb === 'write') {

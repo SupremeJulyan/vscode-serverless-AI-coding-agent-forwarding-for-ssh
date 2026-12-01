@@ -3786,7 +3786,7 @@ async function verifiedRemoteDestination(
 }
 
 async function remoteDelete(input: {
-  mountName: string; path: string; recursive?: boolean;
+  mountName: string; path: string; recursive?: boolean; force?: boolean;
 }, context?: vscode.ExtensionContext): Promise<unknown> {
   const timeoutMs = settings().get<number>('agentBackendTimeoutMs', 0);
   const deadline = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
@@ -3804,12 +3804,14 @@ async function remoteDelete(input: {
       && (await session.readDirectory(entry.remotePath, deadline)).length > 0) {
       throw new Error('Directory is not empty. Use safs delete --recursive to delete it.');
     }
-    if (await exceedsDeleteSnapshotLimit(session, entry.remotePath, entry.stat, recursive, deadline)) {
-      deadline?.throwIfAborted();
-      const remaining = deadline ? Math.max(1, timeoutMs - (Date.now() - startedAt)) : undefined;
-      backup = await downloadMutationBackup(context, session, entry.remotePath, entry.stat, remaining);
-    } else {
-      backup = await captureCliSnapshot(context, input.mountName, folder, 'remote_delete', [entry.remotePath]);
+    if (!input.force) {
+      if (await exceedsDeleteSnapshotLimit(session, entry.remotePath, entry.stat, recursive, deadline)) {
+        deadline?.throwIfAborted();
+        const remaining = deadline ? Math.max(1, timeoutMs - (Date.now() - startedAt)) : undefined;
+        backup = await downloadMutationBackup(context, session, entry.remotePath, entry.stat, remaining);
+      } else {
+        backup = await captureCliSnapshot(context, input.mountName, folder, 'remote_delete', [entry.remotePath]);
+      }
     }
     deadline?.throwIfAborted();
   }
