@@ -101,6 +101,26 @@ test('SCP fallback saves preserve existing executable permissions for small and 
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test('SCP fallback exec ignores multiline startup output before the command marker', async () => {
+  const { ScpSession } = await import('../src/ssh2/scp-session');
+  const session = new ScpSession('test', new EventEmitter() as any, () => {}) as any;
+  const marker = /__SAFS_EXEC_[a-z0-9]+__/;
+  session.client.exec = (command: string, callback: Function) => {
+    const outputMarker = command.match(marker)?.[0];
+    assert.ok(outputMarker);
+    const stream = new EventEmitter() as any;
+    stream.stderr = new EventEmitter();
+    stream.stdin = { write: () => true, end: () => {} };
+    callback(undefined, stream);
+    process.nextTick(() => {
+      stream.emit('data', Buffer.from('module: command not found\n欢迎公告第一行\n欢迎公告第二行\n' + outputMarker + '\nP\t/work\n'));
+      stream.emit('close', 0);
+    });
+  };
+  const result = await session.exec('pwd');
+  assert.equal(result.stdout.toString(), 'P\t/work\n');
+});
+
 test('an uncertain save with different remote contents adopts remote without overwriting', async () => {
   const { saveConfirmation } = await import('../src/remote/save-confirmation');
   const { SftpFileSystemProvider } = require('../src/ssh2/filesystem-provider');

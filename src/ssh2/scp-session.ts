@@ -64,6 +64,26 @@ export function remoteDirectoryChangeCommand(remotePath: string): string {
 const motdSignature = Buffer.from([0x0d, 0x20, 0x0d, 0x20]);
 const motdTerminator = Buffer.from([0xe4, 0xb8, 0x80, 0x0d, 0x0a]); // 一 + CRLF
 
+/** Run the payload only after the user's startup files have completed. The
+ * marker keeps ordinary startup notices (including multiline .bashrc echo)
+ * out of machine-readable stdout/stderr without hiding command output. */
+const execOutputMarker = `__SAFS_EXEC_${Math.random().toString(36).slice(2)}__`;
+
+function stripExecStartupOutput(data: Buffer): Buffer {
+  const marker = Buffer.from(`${execOutputMarker}\n`);
+  const index = data.indexOf(marker);
+  if (index >= 0) return data.subarray(index + marker.length);
+  // Some shells preserve CRLF in startup output or marker output.
+  const crlfMarker = Buffer.from(`${execOutputMarker}\r\n`);
+  const crlfIndex = data.indexOf(crlfMarker);
+  if (crlfIndex >= 0) return data.subarray(crlfIndex + crlfMarker.length);
+  return data;
+}
+
+function markedExecCommand(command: string): string {
+  return `command printf '%s\\n' ${shellQuote(execOutputMarker)}; command printf '%s\\n' ${shellQuote(execOutputMarker)} >&2; ${command}`;
+}
+
 /**
  * Incremental variant for streaming channels: feeds chunks, strips the MOTD
  * prefix once its terminator is observed, then forwards the payload.
@@ -324,7 +344,7 @@ export class ScpSession implements SftpSession {
       }, ScpSession.execTimeoutMs);
       timer.unref?.();
       signal?.addEventListener('abort', aborted, { once: true });
-      this.client.exec(command, (error, stream) => {
+      this.client.exec(markedExecCommand(command), (error, stream) => {
         if (error) {
           rejectOnce(error);
           return;
@@ -340,8 +360,8 @@ export class ScpSession implements SftpSession {
         stream.once('close', (code: number | undefined) => {
           resolveOnce({
             code: code ?? -1,
-            stdout: Buffer.concat(stdout),
-            stderr: Buffer.concat(stderr)
+            stdout: stripExecStartupOutput(Buffer.concat(stdout)),
+            stderr: stripExecStartupOutput(Buffer.concat(stderr))
           });
         });
         if (stdinData && stdinData.length) stream.stdin.write(Buffer.from(stdinData));

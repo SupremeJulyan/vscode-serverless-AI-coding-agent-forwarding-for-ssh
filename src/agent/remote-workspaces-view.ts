@@ -9,10 +9,13 @@ import {
 } from './agent-discovery';
 
 export const remoteWorkspacesViewId = 'safs.remoteWorkspaces';
+const windowRequestMaxAgeMs = 10_000;
+const closeItemHideMs = 2_000;
 
 export class RemoteWorkspacesViewProvider implements vscode.TreeDataProvider<RemoteWorkspaceItem>, vscode.Disposable {
   private readonly emitter = new vscode.EventEmitter<RemoteWorkspaceItem | undefined>();
   readonly onDidChangeTreeData = this.emitter.event;
+  private readonly pendingCloses = new Map<string, NodeJS.Timeout>();
   private watcher: FSWatcher | undefined;
   private expiryTimer: NodeJS.Timeout | undefined;
   private watchRetryTimer: NodeJS.Timeout | undefined;
@@ -27,7 +30,7 @@ export class RemoteWorkspacesViewProvider implements vscode.TreeDataProvider<Rem
   getTreeItem(item: RemoteWorkspaceItem): vscode.TreeItem { return item; }
 
   getChildren(): RemoteWorkspaceItem[] {
-    const records = this.workspaces;
+    const records = this.workspaces.filter(record => !this.pendingCloses.has(record.instanceId));
     const depths = records.map(() => 1);
     let labels = workspaceLabels(records, depths);
     for (let attempt = 0; attempt < records.length; attempt++) {
@@ -52,6 +55,10 @@ export class RemoteWorkspacesViewProvider implements vscode.TreeDataProvider<Rem
     if (signature === this.workspaceSignature) return;
     this.workspaces = workspaces;
     this.workspaceSignature = signature;
+    const activeIds = new Set(workspaces.map(record => record.instanceId));
+    for (const id of this.pendingCloses.keys()) {
+      if (!activeIds.has(id)) this.clearPendingClose(id);
+    }
     this.refresh();
   }
 
@@ -108,8 +115,31 @@ export class RemoteWorkspacesViewProvider implements vscode.TreeDataProvider<Rem
     return this.requestWindowAction(instanceId, 'focus');
   }
 
-  close(item: RemoteWorkspaceItem): Promise<void> {
-    return this.requestWindowAction(item.record.instanceId, 'close');
+  async close(item: RemoteWorkspaceItem): Promise<void> {
+    const id = item.record.instanceId;
+    if (this.pendingCloses.has(id)) return;
+    const timer = setTimeout(() => {
+      this.clearPendingClose(id);
+      this.refreshIfWorkspacesChanged();
+      this.refresh();
+    }, closeItemHideMs);
+    timer.unref?.();
+    this.pendingCloses.set(id, timer);
+    this.refresh();
+    try {
+      await this.requestWindowAction(id, 'close');
+    } catch (error) {
+      this.clearPendingClose(id);
+      this.refreshIfWorkspacesChanged();
+      this.refresh();
+      throw error;
+    }
+  }
+
+  private clearPendingClose(id: string): void {
+    const timer = this.pendingCloses.get(id);
+    if (timer) clearTimeout(timer);
+    this.pendingCloses.delete(id);
   }
 
   private async requestWindowAction(instanceId: string, action: 'focus' | 'close'): Promise<void> {
@@ -141,7 +171,7 @@ export class RemoteWorkspacesViewProvider implements vscode.TreeDataProvider<Rem
       try { request = JSON.parse(await readFile(file, 'utf8')); }
       catch { continue; }
       if (typeof request.instanceId !== 'string' || typeof request.createdAt !== 'number' || !Number.isFinite(request.createdAt)) continue;
-      if (Date.now() - request.createdAt > 10_000 || request.createdAt > Date.now() + 5_000) {
+      if (Date.now() - request.createdAt > windowRequestMaxAgeMs || request.createdAt > Date.now() + 5_000) {
         await rm(file, { force: true }).catch(() => undefined);
         continue;
       }
@@ -156,6 +186,7 @@ export class RemoteWorkspacesViewProvider implements vscode.TreeDataProvider<Rem
   }
 
   dispose(): void {
+    for (const id of this.pendingCloses.keys()) this.clearPendingClose(id);
     this.watcher?.close();
     this.watcher = undefined;
     if (this.expiryTimer) clearTimeout(this.expiryTimer);

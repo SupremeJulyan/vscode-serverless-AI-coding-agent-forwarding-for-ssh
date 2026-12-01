@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.5
+
+- 支持检测 nvm 安装的 Node.js，修复 Git Bash 中找不到 SAFS CLI 的问题。
+- 远程工作区条目新增关闭窗口按钮。眼睛图标标识当前聚焦的窗口，列表使用 VS Code 原生选中行为。
+- Agent CLI 操作超时和 Git 操作超时默认设为 0，禁用超时。
+
 ## 2.2.4
 
 - MCP 模式已弃用并停用，相关选项已从 VS Code 设置移除。旧的 MCP 配置会自动回退到 SAFS CLI。
