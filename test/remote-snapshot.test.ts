@@ -28,6 +28,18 @@ test('keeps the three newest snapshots per path and reports retired IDs', {skip:
   for (const id of [...ids.slice(1), unrelated]) await run(remoteSnapshotDiffCommand(root, id))
 })
 
+test('allows snapshot storage inside the workspace root', {skip:process.platform !== 'linux'}, async t => {
+  const home = await mkdtemp(join(tmpdir(), 'safs-snapshot-config-'))
+  t.after(() => rm(home, {recursive:true, force:true}))
+  const root = home
+  const file = join(root, 'notes.txt')
+  await writeFile(file, 'before')
+  const run = (command: string) => execute('sh', ['-c', command], {env:{...process.env, HOME:home}})
+  const id = await saveRemoteSnapshot(run, root, 'remote_write', [file])
+  await stat(join(root, '.safs-snapshots', createHash('sha256').update(root).digest('hex') + '.git', 'HEAD'))
+  assert.match(id, /^[0-9a-f-]{36}$/)
+})
+
 test('clean tracked files reuse pinned blobs while dirty, ignored and filtered bytes use archives', {skip:process.platform !== 'linux'}, async t => {
   const home = await mkdtemp(join(tmpdir(), 'safs-git-reuse-'))
   t.after(() => rm(home, {recursive:true, force:true}))

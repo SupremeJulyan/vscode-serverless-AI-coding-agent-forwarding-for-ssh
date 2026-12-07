@@ -280,13 +280,12 @@ export async function saveRemoteSnapshot(run: Run, root: string, operation: stri
     '(',
     'set -eu',
     'umask 077',
-    'base="$HOME/.safs-snapshots"',
     'command -v python3 >/dev/null',
+    'base="$HOME/.safs-snapshots"',
     'test ! -L "$base"',
     'mkdir -p -- "$base"',
     'base=$(cd -P -- "$base" && pwd -P)',
     `root=${shellQuote(root)}`,
-    'case "$base/" in "$root/"*|"$root") echo "Snapshot storage overlaps the workspace" >&2; exit 1;; esac',
     `repo="$base/${workspaceKey}.git"`,
     'test ! -L "$repo"',
     'if test ! -f "$repo/HEAD"; then git init --quiet --bare "$repo"; fi',
@@ -318,7 +317,8 @@ export async function saveRemoteSnapshot(run: Run, root: string, operation: stri
     const expired = (result?.stdout ?? '').split(/\r?\n/).filter(id => /^[0-9a-f-]{36}$/.test(id));
     if (expired.length) onExpired?.(expired);
   } catch (error) {
-    throw new Error('Remote snapshot failed. The file operation did not start.', { cause: error });
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`Remote snapshot failed. The file operation did not start. ${detail}`, { cause: error });
   }
   return snapshotId;
 }

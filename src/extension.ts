@@ -6565,7 +6565,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     );
   }
   void updateSyncStatusBar().catch((error) => logAsyncFailure('同步状态栏刷新失败', error));
-  await guard(preloadRemoteWorkspaces);
   provider = new SftpFileSystemProvider(
     pool,
     registry,
@@ -6579,6 +6578,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       return mount ? ensureFolder(mount) : undefined;
     }
   );
+  // Register before connecting: authentication and SFTP initialization may wait
+  // for user input or the network while VS Code is resolving the workspace URI.
+  context.subscriptions.push(vscode.workspace.registerFileSystemProvider(remoteFileSystemScheme, provider, {
+    isCaseSensitive: true,
+    isReadonly: false
+  }));
   context.subscriptions.push(provider.onDidAcceptRemoteSave(uri => {
     // Revert after the active save completes so VS Code reloads the remote version.
     setTimeout(() => {
@@ -6621,10 +6626,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(
     mountsTreeView,
     provider,
-    vscode.workspace.registerFileSystemProvider(remoteFileSystemScheme, provider, {
-      isCaseSensitive: true,
-      isReadonly: false
-    }),
     vscode.window.registerTerminalLinkProvider({
       provideTerminalLinks: (linkContext) => provideSafsTerminalLinks(linkContext),
       handleTerminalLink: (link) => guard(
