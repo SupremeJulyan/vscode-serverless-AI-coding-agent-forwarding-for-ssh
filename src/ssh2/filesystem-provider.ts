@@ -160,14 +160,15 @@ function errorCode(error: unknown): number | string | undefined {
   return value.code;
 }
 
-function providerError(error: unknown, uri: vscode.Uri): never {
+function providerError(error: unknown, uri: vscode.Uri, context?: string): never {
   if (error instanceof vscode.FileSystemError) throw error;
   const code = errorCode(error);
-  if (code === 2 || code === 'ENOENT') throw vscode.FileSystemError.FileNotFound(uri);
+  const target = context ? `${context} (code=${code ?? 'unknown'}): ${error instanceof Error ? error.message : String(error)}; ${uri.toString()}` : uri;
+  if (code === 2 || code === 'ENOENT') throw vscode.FileSystemError.FileNotFound(target);
   if (code === 3 || code === 'EACCES' || code === 'EPERM') {
-    throw vscode.FileSystemError.NoPermissions(uri);
+    throw vscode.FileSystemError.NoPermissions(target);
   }
-  if (code === 4 || code === 'EEXIST') throw vscode.FileSystemError.FileExists(uri);
+  if (code === 4 || code === 'EEXIST') throw vscode.FileSystemError.FileExists(target);
   const message = error instanceof Error ? error.message : String(error);
   throw vscode.FileSystemError.Unavailable(`${uri.toString()}: ${message}`);
 }
@@ -590,14 +591,16 @@ export class SftpFileSystemProvider implements vscode.FileSystemProvider, vscode
   }
 
   async createDirectory(uri: vscode.Uri): Promise<void> {
+    let stage = 'resolve path';
     try {
       const { session, remotePath } = await this.resolve(uri, true);
+      stage = `mkdir ${remotePath}`;
       await session.createDirectory(remotePath);
       this.invalidate(uri);
       this.changes.fire([{ type: vscode.FileChangeType.Created, uri }]);
       this.onMutation?.(uri, 'mkdir');
     } catch (error) {
-      providerError(error, uri);
+      providerError(error, uri, `Create directory failed (${stage})`);
     }
   }
 

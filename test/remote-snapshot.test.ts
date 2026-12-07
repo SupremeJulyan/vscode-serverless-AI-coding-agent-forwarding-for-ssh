@@ -10,6 +10,27 @@ import { remoteSnapshotDiffCommand, remoteSnapshotRestoreCommand, saveRemoteSnap
 
 const execute = promisify(execFile)
 
+test('directory snapshots and diffs exclude nested snapshot storage', {skip:process.platform !== 'linux'}, async t => {
+  const home = await mkdtemp(join(tmpdir(), 'safs-snapshot-exclude-'))
+  t.after(() => rm(home, {recursive:true, force:true}))
+  const root = join(home, 'workspace')
+  const directory = join(root, 'project')
+  await mkdir(join(directory, '.safs-snapshots'), {recursive:true})
+  await writeFile(join(directory, 'notes.txt'), 'before\n')
+  await writeFile(join(directory, '.safs-snapshots', 'backup'), 'excluded before\n')
+  const run = (command: string) => execute('sh', ['-c', command], {env:{...process.env, HOME:home}})
+  const id = await saveRemoteSnapshot(run, root, 'remote_delete', [directory])
+  const repo = join(home, '.safs-snapshots', createHash('sha256').update(root).digest('hex') + '.git')
+  const archive = await execute('git', ['--git-dir', repo, 'show', `refs/safs/snapshots/${id}:files.tar`], {encoding:'buffer'})
+  const archivePath = join(home, 'snapshot.tar')
+  await writeFile(archivePath, archive.stdout)
+  const listing = (await execute('tar', ['-tf', archivePath])).stdout
+  assert.match(listing, /project\/notes.txt/)
+  assert.doesNotMatch(listing, /\.safs-snapshots/)
+  await writeFile(join(directory, '.safs-snapshots', 'backup'), 'excluded after\n')
+  assert.equal((await run(remoteSnapshotDiffCommand(root, id))).stdout, '')
+})
+
 test('keeps the three newest snapshots per path and reports retired IDs', {skip:process.platform !== 'linux'}, async t => {
   const home = await mkdtemp(join(tmpdir(), 'safs-snapshot-retention-'))
   t.after(() => rm(home, {recursive:true, force:true}))

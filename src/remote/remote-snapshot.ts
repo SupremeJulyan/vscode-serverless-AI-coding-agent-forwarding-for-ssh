@@ -263,7 +263,7 @@ for p in dict.fromkeys(paths):
     if os.path.lexists(target):
         present.append(os.fsencode(p) + b'\0')
 with open('current.tar', 'wb') as archive:
-    subprocess.run(['tar', '--create', '--file=-', '--null', '--files-from=-'],
+    subprocess.run(['tar', '--create', '--file=-', '--exclude=.safs-snapshots', '--null', '--files-from=-'],
                    cwd=root, input=b''.join(present), stdout=archive, check=True)
 `;
 
@@ -304,7 +304,8 @@ export async function saveRemoteSnapshot(run: Run, root: string, operation: stri
     '  fi',
     'done',
     'touch "$scratch/present"',
-    'tar --create --file="$scratch/files.tar" --null --files-from="$scratch/present"',
+    // GNU tar matches this directory component at every depth and skips its subtree.
+    'tar --create --file="$scratch/files.tar" --exclude=.safs-snapshots --null --files-from="$scratch/present"',
     `manifest=$(printf "%s" ${shellQuote(manifest)} | git --git-dir="$repo" hash-object -w --stdin)`,
     'archive=$(git --git-dir="$repo" hash-object -w --no-filters "$scratch/files.tar")',
     'tree=$(printf "100644 blob %s\\tmanifest.json\\n100644 blob %s\\tfiles.tar\\n" "$manifest" "$archive" | git --git-dir="$repo" mktree)',
