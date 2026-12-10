@@ -4,6 +4,8 @@ import { shellQuote } from '../shared/shell-quote';
 
 type Run = (command: string) => Promise<unknown>;
 
+const snapshotLifetimeMs = 7 * 24 * 60 * 60 * 1000;
+
 const materializeScript = String.raw`
 def materialize(repo, snapshot, destination):
     def blob(name):
@@ -153,7 +155,7 @@ import fcntl, json, os, subprocess, sys
 from collections import Counter
 from pathlib import Path
 
-repo, current = sys.argv[1:]
+repo, current, cutoff = sys.argv[1:]
 prefix = 'refs/safs/snapshots/'
 git = ['git', '--git-dir', repo]
 os.environ['GIT_ALLOW_PROTOCOL'] = ''
@@ -163,13 +165,17 @@ with (Path(repo) / 'safs-retention.lock').open('ab') as lock:
     for ref in subprocess.check_output(git + ['for-each-ref', '--format=%(refname)', prefix]).decode().splitlines():
         manifest = json.loads(subprocess.check_output(git + ['cat-file', 'blob', ref + ':manifest.json']))
         snapshots.append((manifest['createdAt'], ref, manifest))
+    expired = [(ref, manifest.get('gitReference')) for created, ref, manifest in snapshots
+               if created < cutoff]
+    expired_refs = {ref for ref, _ in expired}
     counts = Counter()
-    expired = []
-    for _, ref, manifest in sorted(snapshots, key=lambda item: (item[0], item[1] == prefix + current, item[1]), reverse=True):
+    for _, ref, manifest in sorted((item for item in snapshots if item[1] not in expired_refs),
+                                   key=lambda item: (item[0], item[1] == prefix + current, item[1]), reverse=True):
         paths = set(manifest['paths'])
         if any(counts[path] >= 3 for path in paths):
             expired.append((ref, manifest.get('gitReference')))
-        counts.update(paths)
+        else:
+            counts.update(paths)
     for ref, reference in expired:
         subprocess.run(git + ['update-ref', '-d', ref], check=True)
         print(ref[len(prefix):], flush=True)
@@ -289,9 +295,9 @@ export async function saveRemoteSnapshot(run: Run, root: string, operation: stri
     `repo="$base/${workspaceKey}.git"`,
     'test ! -L "$repo"',
     'if test ! -f "$repo/HEAD"; then git init --quiet --bare "$repo"; fi',
-    `prune() { python3 -c ${shellQuote(pruneScript)} "$repo" ${shellQuote(snapshotId)}; }`,
+    `prune() { python3 -c ${shellQuote(pruneScript)} "$repo" ${shellQuote(snapshotId)} "$1"; }`,
     ...(reuseGit ? [
-      `if command -v python3 >/dev/null && python3 -c ${shellQuote(reuseScript)} "$repo" ${shellQuote(manifest)} ${shellQuote(snapshotId)} ${shellQuote(root)}; then prune; exit 0; fi`,
+      `if command -v python3 >/dev/null && python3 -c ${shellQuote(reuseScript)} "$repo" ${shellQuote(manifest)} ${shellQuote(snapshotId)} ${shellQuote(root)}; then prune ${shellQuote(new Date(Date.now() - snapshotLifetimeMs).toISOString())}; exit 0; fi`,
     ] : []),
     'scratch=$(mktemp -d "$base/.snapshot.XXXXXXXX")',
     'trap \'rm -rf -- "$scratch"\' EXIT',
@@ -310,7 +316,7 @@ export async function saveRemoteSnapshot(run: Run, root: string, operation: stri
     'archive=$(git --git-dir="$repo" hash-object -w --no-filters "$scratch/files.tar")',
     'tree=$(printf "100644 blob %s\\tmanifest.json\\n100644 blob %s\\tfiles.tar\\n" "$manifest" "$archive" | git --git-dir="$repo" mktree)',
     `git --git-dir="$repo" update-ref refs/safs/snapshots/${snapshotId} "$tree"`,
-    'prune',
+    `prune ${shellQuote(new Date(Date.now() - snapshotLifetimeMs).toISOString())}`,
     ')',
   ].join('\n');
   try {

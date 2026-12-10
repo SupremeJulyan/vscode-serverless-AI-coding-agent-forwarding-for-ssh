@@ -10,6 +10,16 @@ import { remoteSnapshotDiffCommand, remoteSnapshotRestoreCommand, saveRemoteSnap
 
 const execute = promisify(execFile)
 
+function executeWithInput(command: string, args: string[], input: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = execFile(command, args, {encoding:'utf8'}, (error, stdout) => {
+      if (error) reject(error)
+      else resolve(stdout)
+    })
+    child.stdin!.end(input)
+  })
+}
+
 test('directory snapshots and diffs exclude nested snapshot storage', {skip:process.platform !== 'linux'}, async t => {
   const home = await mkdtemp(join(tmpdir(), 'safs-snapshot-exclude-'))
   t.after(() => rm(home, {recursive:true, force:true}))
@@ -47,6 +57,27 @@ test('keeps the three newest snapshots per path and reports retired IDs', {skip:
   assert.deepEqual(expired, [ids[0]])
   await assert.rejects(run(remoteSnapshotDiffCommand(root, ids[0])))
   for (const id of [...ids.slice(1), unrelated]) await run(remoteSnapshotDiffCommand(root, id))
+})
+
+test('expires remote snapshots older than seven days when saving a snapshot', {skip:process.platform !== 'linux'}, async t => {
+  const home = await mkdtemp(join(tmpdir(), 'safs-snapshot-expiry-'))
+  t.after(() => rm(home, {recursive:true, force:true}))
+  const root = await mkdtemp(join(home, 'workspace-'))
+  const run = (command: string) => execute('sh', ['-c', command], {env:{...process.env, HOME:home}})
+  const file = join(root, 'notes.txt')
+  await writeFile(file, 'before\n')
+  const oldId = await saveRemoteSnapshot(run, root, 'remote_write', [file])
+  const repo = join(home, '.safs-snapshots', createHash('sha256').update(root).digest('hex') + '.git')
+  const oldManifest = (await execute('git', ['--git-dir', repo, 'show', `refs/safs/snapshots/${oldId}:manifest.json`])).stdout
+  const expiredManifest = JSON.stringify({...JSON.parse(oldManifest), createdAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString()})
+  const blob = (await executeWithInput('git', ['--git-dir', repo, 'hash-object', '-w', '--stdin'], expiredManifest)).trim()
+  const tree = (await executeWithInput('git', ['--git-dir', repo, 'mktree'], `100644 blob ${blob}\tmanifest.json\n`)).trim()
+  await execute('git', ['--git-dir', repo, 'update-ref', `refs/safs/snapshots/${oldId}`, tree])
+
+  await writeFile(file, 'after\n')
+  const newId = await saveRemoteSnapshot(run, root, 'remote_write', [file])
+  await assert.rejects(execute('git', ['--git-dir', repo, 'show', `refs/safs/snapshots/${oldId}:manifest.json`]))
+  await run(remoteSnapshotDiffCommand(root, newId))
 })
 
 test('allows snapshot storage inside the workspace root', {skip:process.platform !== 'linux'}, async t => {
