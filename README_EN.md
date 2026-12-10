@@ -83,6 +83,8 @@ Saving a file or returning focus to the window refreshes known repositories. Use
 
 Search for `SAFS` in VS Code Settings to configure terminal directory following, automatic terminal reconnection, operation timeouts, remote file checking intervals, and handling of host keys and high-risk commands.
 
+`safs.snapshots.enabled` controls automatic snapshots and local backups for large files before Agent writes, edits, and deletions. It is enabled by default. Turning it off takes effect on the next operation and stops creating new backups. Existing snapshots remain available for comparison and restoration.
+
 ## Limitations
 
 - Local command-line tools and some extensions cannot use the remote workspace directly. Sync locally when local language services, builds, or debugging are needed.

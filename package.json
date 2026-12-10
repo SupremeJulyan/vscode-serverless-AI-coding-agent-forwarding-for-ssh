@@ -729,6 +729,12 @@
           "default": 600,
           "description": "Idle SFTP connection lifetime in seconds before the pool recycles it (0 disables recycling)."
         },
+        "safs.snapshots.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "markdownDescription": "启用 Agent 写入、编辑、删除前的自动快照及大文件本地备份。关闭后不再创建新备份，已有快照仍可比较和恢复。修改立即生效。"
+        },
         "safs.agentBackendTimeoutMs": {
           "type": "number",
           "minimum": 0,

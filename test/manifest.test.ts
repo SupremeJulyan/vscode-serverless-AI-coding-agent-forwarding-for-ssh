@@ -46,6 +46,7 @@ test('extension declares the SFTP filesystem activation event', async () => {
     true
   );
   const settings = manifest.contributes?.configuration?.properties ?? {};
+  assert.equal(settings['safs.snapshots.enabled']?.default, true);
   for (const name of ['agentInterface', 'agentMcpToolProfile', 'agentMcpTimeoutMs', 'agentMcpPort', 'agentHttpRouterPort']) {
     assert.equal(Object.hasOwn(settings, `safs.${name}`), false);
   }

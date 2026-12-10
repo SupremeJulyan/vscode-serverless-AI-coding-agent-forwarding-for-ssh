@@ -1,4 +1,5 @@
 import { localMutationBackupRoot, pruneLocalMutationBackups } from './remote/local-mutation-backup';
+import { captureMutationBackup } from './remote/mutation-backup';
 import { exceedsDeleteSnapshotLimit } from './remote/delete-snapshot-size';
 import { notificationWindow } from './ui/notification-window';
 import { refreshWorkspaceUri } from './remote/refresh-workspace-uri';
@@ -3616,25 +3617,26 @@ async function remoteWrite(input: {
   }
   const uri = vscode.Uri.parse(folderUri(folder, remotePath));
   const content = new TextEncoder().encode(input.content);
-  let localBackup: { localBackupPath: string } | undefined;
+  let existing: Awaited<ReturnType<SftpSession['stat']>> | undefined;
   let targetExists = false;
   if (context) {
     if (input.allowEmpty !== undefined && typeof input.allowEmpty !== 'boolean') throw new Error('allowEmpty must be a boolean');
     if (input.allowEmpty !== true && !input.content.trim()) throw new Error('Empty replacement requires --allow-empty');
     const session = await pool.get(folder.hostName);
     await verifiedRemoteDestination(folder, session, input.path);
-    const existing = await session.stat(remotePath).catch((error: unknown) => {
+    existing = await session.stat(remotePath).catch((error: unknown) => {
       if (!isMissingRemoteError(error)) throw error;
       return undefined;
     });
     if (existing && existing.type !== 'file') throw new Error('SAFS write requires a regular file');
     targetExists = existing !== undefined;
-    if (existing && existing.size > maxCliTextBytes) {
-      localBackup = await downloadMutationBackup(context, session, remotePath, existing,
-        settings().get<number>('agentBackendTimeoutMs', 0));
-    }
   }
-  const snapshot = localBackup ?? await captureCliSnapshot(context, input.mountName, folder, 'remote_write', [remotePath]);
+  const snapshot = context ? await captureMutationBackup(
+    settings().get<boolean>('snapshots.enabled', true), !!existing && existing.size > maxCliTextBytes,
+    () => captureCliSnapshot(context, input.mountName, folder, 'remote_write', [remotePath]),
+    async () => downloadMutationBackup(context, await pool.get(folder.hostName), remotePath, existing!,
+      settings().get<number>('agentBackendTimeoutMs', 0))
+  ) : {};
   if (context && input.append === true) {
     await provider.appendFile(uri, content, workspaceRoot, targetExists);
     return { path: remotePath, ...snapshot, written: true, bytes: content.length, append: true };
@@ -3716,10 +3718,12 @@ async function remoteEdit(input: {
     throw new Error(`remote_edit result exceeds ${editLimit} bytes: ${input.path}`);
   }
   const uri = vscode.Uri.parse(folderUri(folder, entry.remotePath));
-  const snapshot = context && entry.stat.size > maxCliTextBytes
-    ? await downloadMutationBackup(context, session, entry.remotePath, entry.stat,
+  const snapshot = context ? await captureMutationBackup(
+    settings().get<boolean>('snapshots.enabled', true), entry.stat.size > maxCliTextBytes,
+    () => captureCliSnapshot(context, input.mountName, folder, 'remote_edit', [entry.remotePath]),
+    () => downloadMutationBackup(context, session, entry.remotePath, entry.stat,
       settings().get<number>('agentBackendTimeoutMs', 0))
-    : await captureCliSnapshot(context, input.mountName, folder, 'remote_edit', [entry.remotePath]);
+  ) : {};
   const saved = await provider.saveFile(uri, encoded, { create: false, overwrite: true }, false,
     currentWorkspacePath(folder), expectedVersion, context ? 'overwrite' : 'reject');
   if (saved.remotePreferred) return { path: entry.remotePath, replacements: 0, ...snapshot, ...adoptedRemoteSaveResult(saved.remoteContent!, saved.permissions, !context) };
@@ -3809,15 +3813,16 @@ async function remoteDelete(input: {
       && (await session.readDirectory(entry.remotePath, deadline)).length > 0) {
       throw new Error('Directory is not empty. Use safs delete --recursive to delete it.');
     }
-    if (!input.force) {
-      if (await exceedsDeleteSnapshotLimit(session, entry.remotePath, entry.stat, recursive, deadline)) {
+    backup = await captureMutationBackup(
+      settings().get<boolean>('snapshots.enabled', true) && !input.force,
+      () => exceedsDeleteSnapshotLimit(session, entry.remotePath, entry.stat, recursive, deadline),
+      () => captureCliSnapshot(context, input.mountName, folder, 'remote_delete', [entry.remotePath]),
+      async () => {
         deadline?.throwIfAborted();
         const remaining = deadline ? Math.max(1, timeoutMs - (Date.now() - startedAt)) : undefined;
-        backup = await downloadMutationBackup(context, session, entry.remotePath, entry.stat, remaining);
-      } else {
-        backup = await captureCliSnapshot(context, input.mountName, folder, 'remote_delete', [entry.remotePath]);
+        return downloadMutationBackup(context, session, entry.remotePath, entry.stat, remaining);
       }
-    }
+    );
     deadline?.throwIfAborted();
   }
   await provider.delete(uri, { recursive });
