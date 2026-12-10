@@ -55,7 +55,8 @@ import {
   windowsUserPathRemovePlan, windowsUserPathUpdatePlan
 } from './cli/node-cli-install';
 import { searchCommand, RemoteSearchOptions } from './remote/remote-search';
-import { readTextRange, RemoteReadOptions } from './remote/remote-read';
+import { RemoteReadOptions } from './remote/remote-read';
+import { readTextWithLineLookup } from './remote/remote-line-read';
 import { pageDirectory, searchResult } from './remote/remote-results';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -3543,15 +3544,24 @@ async function captureCliSnapshot(context: vscode.ExtensionContext | undefined, 
 }
 
 async function remoteRead(input: RemoteReadOptions & { mountName: string }): Promise<unknown> {
-  const { folder } = await mountAndFolder(input.mountName);
+  const { folder, mount } = await mountAndFolder(input.mountName);
   const requestedPath = resolveRemotePath(folder, input.path);
   const session = await pool.get(folder.hostName);
   const resolved = await session.statResolved(requestedPath);
   if (resolved.stat.type !== 'file') {
     throw new Error(`remote_read requires a regular file: ${input.path}`);
   }
-  const result = await readTextRange(resolved.stat.size,
-    (offset, length) => session.readFileRange(resolved.path, offset, length), input);
+  const result = await readTextWithLineLookup(resolved.stat.size,
+    (offset, length) => session.readFileRange(resolved.path, offset, length),
+    { ...input, path: resolved.path }, async command => {
+      const configured = resolveMount(await readConfig(), mount);
+      requireConfiguredHostLogin(configured.hostConfig);
+      const host = await resolveStoredHostPassword(vscodeContext, configured.hostConfig);
+      const timeoutMs = settings().get<number>('agentBackendTimeoutMs', 0);
+      return executeSshCommand(host, host.password, currentWorkspacePath(folder), command,
+        timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined, 128 * 1024,
+        '__SAFS_LINE_READ_' + randomBytes(16).toString('hex') + '__');
+    });
   const key = folderUri(folder, requestedPath);
   if (result.offset === 0 && !result.truncated && !saveConfirmation.attempts.get(key)?.busy) {
     saveConfirmation.discard(key);

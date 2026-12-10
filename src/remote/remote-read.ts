@@ -6,7 +6,8 @@ export interface RemoteReadOptions {
 /** Select original UTF-8 bytes; line lookup is bounded independently of response size. */
 export async function readTextRange(
   fileSize: number, read: (offset: number, length: number) => Promise<Uint8Array>,
-  input: RemoteReadOptions
+  input: RemoteReadOptions,
+  locateLine?: (line: number) => Promise<number | undefined>
 ) {
   const modes = [input.offset !== undefined, input.head !== undefined,
     input.tail !== undefined, input.startLine !== undefined].filter(Boolean).length;
@@ -22,7 +23,9 @@ export async function readTextRange(
   if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid byte offset.');
   if (input.startLine !== undefined) {
     let line = 1;
-    offset = 0;
+    const located = input.startLine > 1 ? await locateLine?.(input.startLine) : undefined;
+    offset = located ?? 0;
+    if (located !== undefined) line = input.startLine;
     while (line < input.startLine && offset < fileSize) {
       if (offset >= 16 * 1024 * 1024) throw new Error('Line lookup exceeded 16 MiB; use search or a byte offset.');
       const chunk = await read(offset, Math.min(65536, fileSize - offset));

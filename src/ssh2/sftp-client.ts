@@ -156,6 +156,12 @@ export class Ssh2SftpSession implements SftpSession {
         reject(abortError());
         return;
       }
+      // Empty files and EOF produce a zero-byte range, which has no valid
+      // inclusive start/end pair for an SFTP read stream.
+      if (length === 0) {
+        resolve(Buffer.alloc(0));
+        return;
+      }
       const chunks: Buffer[] = [];
       // createReadStream 的 start/end 走底层 read 范围，避免整文件下载。
       const stream = this.sftp.createReadStream(remotePath, {
