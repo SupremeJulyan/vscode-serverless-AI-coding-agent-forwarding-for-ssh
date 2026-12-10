@@ -3518,10 +3518,6 @@ async function remoteList(input: {
 
 const maxCliTextBytes = 5 * 1024 * 1024;
 
-function assertCliTextSize(bytes: number): void {
-  if (bytes > maxCliTextBytes) throw new Error('SAFS text operations are limited to 5 MiB. Use safs download or upload.');
-}
-
 async function runSnapshotCommand(context: vscode.ExtensionContext, mountName: string, root: string, command: string) {
   const { mount } = await mountAndFolder(mountName);
   const resolved = resolveMount(await readConfig(), mount);
@@ -3546,7 +3542,7 @@ async function captureCliSnapshot(context: vscode.ExtensionContext | undefined, 
   return { snapshotId };
 }
 
-async function remoteRead(input: RemoteReadOptions & { mountName: string }, cli = false): Promise<unknown> {
+async function remoteRead(input: RemoteReadOptions & { mountName: string }): Promise<unknown> {
   const { folder } = await mountAndFolder(input.mountName);
   const requestedPath = resolveRemotePath(folder, input.path);
   const session = await pool.get(folder.hostName);
@@ -3554,7 +3550,6 @@ async function remoteRead(input: RemoteReadOptions & { mountName: string }, cli 
   if (resolved.stat.type !== 'file') {
     throw new Error(`remote_read requires a regular file: ${input.path}`);
   }
-  if (cli) assertCliTextSize(resolved.stat.size);
   const result = await readTextRange(resolved.stat.size,
     (offset, length) => session.readFileRange(resolved.path, offset, length), input);
   const key = folderUri(folder, requestedPath);
@@ -5530,7 +5525,7 @@ async function ensureAgentBackendServer(context: vscode.ExtensionContext): Promi
         }),
         read: async (input) => remoteRead({
           ...input, mountName: forwardedWindowMountName(context, boundMountName, input.mountName)
-        }, true),
+        }),
         edit: async (input) => remoteEdit({
           ...input, mountName: forwardedWindowMountName(context, boundMountName, input.mountName)
         }, context),

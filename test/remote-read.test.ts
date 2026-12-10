@@ -5,6 +5,27 @@ const read = (text: string, options: Partial<RemoteReadOptions>) => {
   const bytes = Buffer.from(text);
   return readTextRange(bytes.length, async (offset, length) => bytes.subarray(offset, offset + length), { path: 'x', ...options });
 };
+test('large files use bounded reads and support line selection and continuation', async () => {
+  const fileSize = 6 * 1024 * 1024;
+  const requests: Array<{ offset: number; length: number }> = [];
+  const readRange = async (offset: number, length: number) => {
+    requests.push({ offset, length });
+    return Buffer.from('x\n'.repeat(Math.ceil(length / 2))).subarray(0, length);
+  };
+  const first = await readTextRange(fileSize, readRange, { path: 'large.log' });
+  assert.equal(first.bytes, 8192);
+  assert.equal(first.truncated, true);
+  const next = await readTextRange(fileSize, readRange, { path: 'large.log', offset: first.nextOffset, length: 16 });
+  assert.equal(next.offset, 8192);
+  assert.equal(next.bytes, 16);
+  assert.equal((await readTextRange(fileSize, readRange, { path: 'large.log', head: 2 })).content, 'x\nx\n');
+  const tail = await readTextRange(fileSize, readRange, { path: 'large.log', tail: 2 });
+  assert.equal(tail.content, 'x\nx\n');
+  assert.equal(tail.nextOffset, fileSize);
+  assert.equal((await readTextRange(fileSize, readRange, { path: 'large.log', startLine: 3, lineCount: 2 })).content, 'x\nx\n');
+  assert.ok(requests.every(request => request.length <= 65536));
+  assert.ok(requests.some(request => request.offset === fileSize - 8192));
+});
 test('line and suffix selection preserve original bytes', async () => {
   assert.equal((await read('一\n二\n三\n', { head: 2 })).content, '一\n二\n');
   assert.equal((await read('一\n二\n三\n', { tail: 2 })).content, '二\n三\n');
