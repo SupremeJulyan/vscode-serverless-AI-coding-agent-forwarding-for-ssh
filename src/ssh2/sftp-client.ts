@@ -228,7 +228,12 @@ export class Ssh2SftpSession implements SftpSession {
             stopped = true;
             await new Promise<void>((res, rej) => sftp.close(handle, error => error ? rej(error) : res()));
           }
-        })(this.sftp), { highWaterMark: sftpTransferHighWaterMark });
+        })(this.sftp), {
+          // Readable.from defaults to object mode: without this flag the 1 MiB
+          // budget allows a million 32 KiB buffers instead of a million bytes.
+          objectMode: false,
+          highWaterMark: sftpTransferHighWaterMark
+        });
         const aborted = () => stream.destroy(abortError());
         signal?.addEventListener('abort', aborted, { once: true });
         stream.once('close', () => signal?.removeEventListener('abort', aborted));
