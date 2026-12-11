@@ -179,7 +179,12 @@ async function parse(args: string[]) {
     if (verb === 'exec' && (typeof values.command !== 'string' || !values.command.trim())) throw new Error('Remote command is required');
     if (verb === 'write' && !('content' in values)) throw new Error('Write content is required. Pass TEXT after PATH, or upload a local file for large replacements.');
     return { name: tools[verb], arguments: values };
-  } catch (error) { throw new Error(`${error instanceof Error ? error.message : error}\n\n${helpFor(verb)}`); }
+  } catch (error) {
+    const hint = verb === 'write' || verb === 'edit'
+      ? '\nIf shell quoting changed your arguments, use safs download, edit locally, then use safs upload.'
+      : '';
+    throw new Error(`${error instanceof Error ? error.message : error}${hint}\n\n${helpFor(verb)}`);
+  }
 }
 let token = '';
 function redact(message: string) { return token ? message.replaceAll(token, '<hidden>').replaceAll(encodeURIComponent(token), '<hidden>') : message; }
