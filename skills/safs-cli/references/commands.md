@@ -33,8 +33,8 @@ Pass the list JSON inline with `--json` or read it from a local file with `--jso
 ```bash
 safs edit PATH --id ID --json '{"edits":[{"oldText":"old","newText":"new"}]}'
 safs write PATH 'short text' --id ID [--append | --overwrite]
-safs create PATH file --id ID [--content 'initial text']
-safs create PATH directory --id ID
+safs create_file PATH --id ID
+safs create_dir PATH --id ID
 safs delete PATH --id ID
 safs delete PATH --id ID --recursive
 safs chmod PATH 755 --id ID

@@ -3363,8 +3363,13 @@ async function ensureRemoteTransferDirectory(
       stat = await session.stat(candidate);
     } catch (error) {
       if (!isMissingRemoteError(error)) throw error;
-      await session.createDirectory(candidate);
-      stat = await session.stat(candidate);
+      try {
+        await session.createDirectory(candidate);
+      } catch (mkdirError) {
+        // Concurrent uploads or creates can win the mkdir race.
+        stat = await session.stat(candidate).catch(() => { throw mkdirError; });
+      }
+      stat ??= await session.stat(candidate);
     }
     if (stat.type === 'symbolic-link') {
       throw new Error(`Upload directory contains a symbolic link: ${candidate}`);

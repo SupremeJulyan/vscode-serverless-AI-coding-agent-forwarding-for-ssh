@@ -306,10 +306,10 @@ test('Node.js CLI lists and executes through the existing SAFS router', async ()
     assert.equal(writeFromFile.exitCode, 1);
     assert.match(writeFromFile.stderr, /--file is not valid for write/);
     const createFromFile = await executeCaptured({ command: executable, args: [
-      '--config', config, 'create', 'new.txt', 'file', '--id', workspaceId, '--file', writeFilePath
+      '--config', config, 'create_file', 'new.txt', '--id', workspaceId, '--file', writeFilePath
     ] });
     assert.equal(createFromFile.exitCode, 1);
-    assert.match(createFromFile.stderr, /--file is not valid for create/);
+    assert.match(createFromFile.stderr, /--file is not valid for create_file/);
     assert.equal(write.exitCode, 0, write.stderr);
     assert.deepEqual(
       [...new Set(operations)],
