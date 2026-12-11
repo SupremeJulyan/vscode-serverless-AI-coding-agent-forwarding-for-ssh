@@ -97,7 +97,6 @@ async function parse(args: string[]) {
       values = data;
     }
     if ('workspaceId' in values || 'mountName' in values) throw new Error('--json must not override workspaceId or mountName');
-    let pos = 0;
     const assign = (key: string, value: unknown) => {
       if (key in values) throw new Error(`Duplicate input field: ${key}`);
       values[key] = value;
@@ -128,9 +127,7 @@ async function parse(args: string[]) {
       }
       if (!flag.startsWith('--')) {
         if (verb === 'upload') { uploadPaths.push(flag); continue; }
-        const key = verb === 'write'
-          ? positional.write.find(field => !(field in values))
-          : positional[verb]?.[pos++];
+        const key = positional[verb]?.find(field => !(field in values));
         if (!key) throw new Error(`Too many arguments for ${verb}`);
         assign(key, flag); continue;
       }

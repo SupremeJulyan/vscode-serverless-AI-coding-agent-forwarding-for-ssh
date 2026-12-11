@@ -111,12 +111,11 @@ export function createAgentOperationRuntime<Source extends AgentActivitySource>(
         try { callbacks.activity?.fail(activityId, error); }
         catch (activityError) { callbacks.log?.(`Agent 活动失败记录失败：${String(activityError)}`); }
       }
+      if (error instanceof AgentToolError || (toolName !== 'remote_write' && toolName !== 'remote_edit')) {
+        return options.formatError(error);
+      }
       const message = error instanceof Error ? error.message : String(error);
-      const writeOperation = toolName === 'remote_write' || toolName === 'remote_edit' || toolName === 'remote_create_file' || toolName === 'remote_create_dir';
-      const hintedError = writeOperation
-        ? new Error(`${message}\nIf this may be caused by unsupported characters in the write parameters, use safs download to retrieve the file, then edit it locally and use safs upload to send it back.`)
-        : error;
-      return options.formatError(hintedError);
+      return options.formatError(new Error(`${message}\nIf quoting changed the text, use safs download, edit locally, then use safs upload.`));
     }
   };
   return {

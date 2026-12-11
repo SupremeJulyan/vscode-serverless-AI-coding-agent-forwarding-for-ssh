@@ -8,6 +8,7 @@
  */
 export class CommandOutputMarkerStripper {
   private pending = Buffer.alloc(0);
+  private searchFrom = 0;
   private done = false;
   private readonly marker: Buffer;
 
@@ -18,14 +19,16 @@ export class CommandOutputMarkerStripper {
   push(chunk: Buffer): Buffer[] {
     if (this.done) return [chunk];
     this.pending = Buffer.concat([this.pending, chunk]);
-    const markerIndex = this.pending.indexOf(this.marker);
+    const markerIndex = this.pending.indexOf(this.marker, this.searchFrom);
     if (markerIndex < 0) {
       // A server that never starts the command must not grow this buffer forever.
       if (this.pending.length > 1024 * 1024) this.pending = this.pending.subarray(-1024 * 1024);
+      this.searchFrom = Math.max(0, this.pending.length - this.marker.length + 1);
       return [];
     }
 
     const afterMarker = markerIndex + this.marker.length;
+    this.searchFrom = markerIndex;
     // printf writes a trailing LF. Wait when the marker ends at this chunk so
     // a split marker/newline boundary cannot leak an empty line to the result.
     if (afterMarker === this.pending.length) return [];
@@ -48,6 +51,7 @@ export class CommandOutputMarkerStripper {
     if (this.done || !this.pending.length) return [];
     const output = this.pending;
     this.pending = Buffer.alloc(0);
+    this.searchFrom = 0;
     return [output];
   }
 }

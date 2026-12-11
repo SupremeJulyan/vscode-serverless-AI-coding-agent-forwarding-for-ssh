@@ -256,7 +256,6 @@ const autoReconnectFails = new Map<string, number>();
 
 interface SafsTerminalLink extends vscode.TerminalLink {
   mountName: string;
-  rawPath: string;
   remotePath: string;
   remoteRoot: string;
   line?: number;
@@ -742,12 +741,11 @@ function provideSafsTerminalLinks(
       startIndex: match.startIndex,
       length: match.length,
       tooltip: insideRoot
-        ? `打开远程文件 ${remotePath}${match.line ? `:${match.line}${
+        ? `打开远程路径 ${remotePath}${match.line ? `:${match.line}${
           match.column ? `:${match.column}` : ''
       }` : ''}`
-        : `路径超出挂载范围 ${folder.remoteRoot}，点击配置新的 SSH 挂载`,
+        : `${remotePath} 超出挂载范围 ${folder.remoteRoot}，点击配置新的 SSH 挂载`,
       mountName: info.mount.name,
-      rawPath: match.path,
       remotePath,
       remoteRoot: folder.remoteRoot,
       ...(match.line ? { line: match.line } : {}),
@@ -760,12 +758,21 @@ async function openSafsTerminalRemotePath(
   folder: RemoteFolder, remotePath: string, line?: number, column?: number
 ): Promise<void> {
   const uri = vscode.Uri.parse(folderUri(folder, remotePath));
-  const fileStat = await vscode.workspace.fs.stat(uri);
-  if ((fileStat.type & vscode.FileType.Directory) !== 0) {
+  const target = await notificationWindow.withProgress({
+    location: vscode.ProgressLocation.Notification,
+    title: `SAFS：正在读取远程路径 ${remotePath}`
+  }, (_progress, token) => untilCancelled(token, async () => {
+    const fileStat = await vscode.workspace.fs.stat(uri);
+    if (token.isCancellationRequested) return undefined;
+    if ((fileStat.type & vscode.FileType.Directory) !== 0) return 'directory' as const;
+    return vscode.workspace.openTextDocument(uri);
+  }));
+  if (!target) return;
+  if (target === 'directory') {
     await openRemoteDirectory(uri);
     return;
   }
-  const document = await vscode.workspace.openTextDocument(uri);
+  const document = target;
   let selection: vscode.Range | undefined;
   if (line) {
     const targetLine = Math.min(line - 1, Math.max(document.lineCount - 1, 0));
@@ -3577,14 +3584,9 @@ async function remoteCreate(input: {
   }
   if (!['file', 'directory'].includes(input.type)) throw new Error('Create type must be file or directory.');
   const session = await pool.get(folder.hostName);
-  const parentPath = path.posix.dirname(remotePath);
-  await session.createDirectory(parentPath);
-  const realParent = await session.realpath(parentPath);
-  if (!isRemotePathInsideRoot(workspaceRoot, realParent)) {
-    throw agentWorkspaceBoundaryError(`Create parent escapes workspaceRoot through a symbolic link: ${input.path}`);
-  }
+  const directory = input.type === 'directory' ? remotePath : path.posix.dirname(remotePath);
+  await ensureRemoteTransferDirectory(session, workspaceRoot, directory);
   if (input.type === 'directory') {
-    await session.createDirectory(remotePath);
     return { path: remotePath, type: 'directory' };
   }
   try {
