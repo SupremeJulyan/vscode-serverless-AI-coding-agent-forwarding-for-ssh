@@ -60,6 +60,8 @@ Use **Agent Activity** to inspect operations and the current target. When multip
 
 ## File transfers and sync
 
+Downloads accept readable files and directories outside the remote workspace, using absolute or `../` relative paths. An explicitly selected source symlink downloads its target under the link name; nested symlinks in directory downloads are skipped.
+
 Right-click a file or directory in the Explorer:
 
 - **SAFS: Visual Download** downloads remote files or directories locally.

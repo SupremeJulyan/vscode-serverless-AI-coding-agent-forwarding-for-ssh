@@ -146,7 +146,7 @@ function toolDefinitions(
     {
       name: 'remote_read',
       title: 'Read a remote text file',
-      description: 'Reads a bounded UTF-8 text chunk directly over SFTP. Relative paths start at workspaceRoot; an explicit absolute path may perform read-only inspection outside it. Choose at most one selector: offset (bytes), head, tail, or startLine with optional lineCount. length is the content-byte budget, default 8192 and maximum 65536. Tail is limited to the last length bytes; selectionTruncated means the requested lines did not fit. Line lookup scans at most 16 MiB. Binary or invalid UTF-8 content is rejected; remote_download is available only when that file is inside workspaceRoot. Continue truncated reads with nextOffset.',
+      description: 'Reads a bounded UTF-8 text chunk directly over SFTP. Relative paths start at workspaceRoot; an explicit absolute path may perform read-only inspection outside it. Choose at most one selector: offset (bytes), head, tail, or startLine with optional lineCount. length is the content-byte budget, default 8192 and maximum 65536. Tail is limited to the last length bytes; selectionTruncated means the requested lines did not fit. Line lookup scans at most 16 MiB. Binary or invalid UTF-8 content is rejected; remote_download also accepts readable files outside workspaceRoot. Continue truncated reads with nextOffset.',
       inputSchema: {
         ...workspaceSelector,
         ...textReadSchema
@@ -240,7 +240,7 @@ function toolDefinitions(
     {
       name: 'remote_download',
       title: 'Download a remote file or folder locally',
-      description: 'Streams a file or folder from inside workspaceRoot to the local SAFS staging root with VS Code progress and cancellation. Relative remotePath starts at workspaceRoot. localPath is the exact absolute destination inside the bound workspace\'s staging root; an existing destination may be replaced. No picker opens. Returns completed plus the normalized remotePath and localPath.',
+      description: 'Streams a readable remote file or folder, including sources outside workspaceRoot, to the local SAFS staging root with VS Code progress and cancellation. Relative remotePath starts at workspaceRoot. localPath is the exact absolute destination inside the bound workspace\'s staging root; an existing destination may be replaced. No picker opens. Returns completed plus the normalized remotePath and localPath.',
       inputSchema: {
         ...workspaceSelector,
         remotePath: z.string().min(1),

@@ -109,6 +109,7 @@ import { writeStreamToFile, pipeStreams } from './transfer/stream-file';
 import { withLocalDownloadLease } from './transfer/download-lease';
 import { commitDownloadPart } from './transfer/download-commit';
 import { downloadRemoteDirectoryTree } from './transfer/remote-download';
+import { resolveDownloadSource } from './transfer/remote-download-source';
 import { localTransferTempPath } from './transfer/temp-path';
 import { uploadRemoteTree } from './transfer/remote-upload';
 import { isConnectionError, SftpConnectionPool } from './ssh2/connection-pool';
@@ -5402,8 +5403,11 @@ async function ensureAgentMcpServer(context: vscode.ExtensionContext): Promise<A
       const { folder } = await mountAndFolder(mountName);
       const root = await localTransferRoot(folder);
       const localPath = await validateLocalDownloadTarget(root, input.localPath);
-      const uri = vscode.Uri.parse(remoteUri(mountName, transferRemotePath(folder, input.remotePath)));
-      return { completed: await visualDownload(uri, localPath, settings().get('agentMcpTimeoutMs', 120000), root), remotePath: input.remotePath, localPath };
+      const session = await pool.get(folder.hostName);
+      const source = await resolveDownloadSource(currentWorkspacePath(folder), input.remotePath,
+        remotePath => session.statResolved(remotePath));
+      const uri = vscode.Uri.parse(remoteUri(mountName, source.remotePath));
+      return { completed: await visualDownload(uri, localPath, settings().get('agentMcpTimeoutMs', 120000), root), remotePath: source.remotePath, localPath };
     },
     search: (input: any) => remoteSearch({ ...input, captureForBackend: true, mountName }),
     run: (input: any) => executeRemoteCommand(context, { ...input, captureForBackend: true, mountName }),
@@ -5590,26 +5594,16 @@ async function ensureAgentBackendServer(context: vscode.ExtensionContext): Promi
           const { folder } = await mountAndFolder(mountName);
           const workspaceRoot = currentWorkspacePath(folder);
           const session = await pool.get(folder.hostName);
-          const realWorkspaceRoot = await session.realpath(workspaceRoot);
-          const requestedPath = transferRemotePath(folder, input.remotePath);
-          const resolved = await session.statResolved(requestedPath);
-          if (!isRemotePathInsideRoot(realWorkspaceRoot, resolved.path)) {
-            throw agentWorkspaceBoundaryError(
-              `Download path escapes workspaceRoot through a symbolic link: ${input.remotePath}`
-            );
-          }
-          const name = path.posix.basename(requestedPath) || 'root';
-          if (path.basename(name) !== name) {
-            throw new Error('The remote name cannot be used as a local filename.');
-          }
+          const source = await resolveDownloadSource(workspaceRoot, input.remotePath,
+            remotePath => session.statResolved(remotePath));
           const localDirectory = input.localPath ?? localPlaceholderPath(folder, workspaceRoot);
-          const localPath = path.join(localDirectory, name);
+          const localPath = path.join(localDirectory, source.name);
           await mkdir(localDirectory, { recursive: true });
-          const uri = vscode.Uri.parse(remoteUri(mountName, resolved.path));
+          const uri = vscode.Uri.parse(remoteUri(mountName, source.remotePath));
           const timeoutMs = settings().get<number>('agentBackendTimeoutMs', 0);
           return {
             completed: await visualDownload(uri, localPath, timeoutMs),
-            remotePath: resolved.path,
+            remotePath: source.remotePath,
             localPath
           };
         },
