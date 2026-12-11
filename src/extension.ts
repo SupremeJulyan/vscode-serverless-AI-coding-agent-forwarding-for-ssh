@@ -153,7 +153,7 @@ import {
 } from './terminal/terminal-diagnostics';
 import { isSshAuthenticationFailure } from './terminal/terminal-routing';
 import {
-  findRemotePathCandidates, findRemoteTerminalPaths, resolveRemoteTerminalCwdReport,
+  findRemoteTerminalPaths, resolveRemoteTerminalCwdReport,
   resolveRemoteTerminalPath
 } from './terminal/terminal-links';
 
@@ -259,7 +259,6 @@ interface SafsTerminalLink extends vscode.TerminalLink {
   rawPath: string;
   remotePath: string;
   remoteRoot: string;
-  searchRoot: string;
   line?: number;
   column?: number;
 }
@@ -734,13 +733,6 @@ function provideSafsTerminalLinks(
   const folder = registry.get(info.mount.name);
   if (!folder) return [];
   const remoteCwd = reportedRemoteTerminalCwd(context.terminal, info);
-  const location = currentRemoteLocation();
-  const searchRoot = location?.mountName === info.mount.name
-    && isRemotePathInsideRoot(folder.remoteRoot, location.remotePath)
-    ? location.remotePath
-    : isRemotePathInsideRoot(folder.remoteRoot, remoteCwd)
-      ? remoteCwd
-      : folder.remoteRoot;
   return findRemoteTerminalPaths(context.line).map((match) => {
     const remotePath = resolveRemoteTerminalPath(
       match.path, remoteCwd, folder.defaultRemotePath
@@ -758,18 +750,10 @@ function provideSafsTerminalLinks(
       rawPath: match.path,
       remotePath,
       remoteRoot: folder.remoteRoot,
-      searchRoot,
       ...(match.line ? { line: match.line } : {}),
       ...(match.column ? { column: match.column } : {})
     };
   });
-}
-
-function isRemoteFileNotFound(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const value = error as { code?: string; name?: string };
-  return value.code === 'FileNotFound' || value.code === 'ENOENT'
-    || value.name === 'EntryNotFound';
 }
 
 async function openSafsTerminalRemotePath(
@@ -778,7 +762,7 @@ async function openSafsTerminalRemotePath(
   const uri = vscode.Uri.parse(folderUri(folder, remotePath));
   const fileStat = await vscode.workspace.fs.stat(uri);
   if ((fileStat.type & vscode.FileType.Directory) !== 0) {
-    await vscode.commands.executeCommand('revealInExplorer', uri);
+    await openRemoteDirectory(uri);
     return;
   }
   const document = await vscode.workspace.openTextDocument(uri);
@@ -825,74 +809,7 @@ async function handleSafsTerminalLink(link: SafsTerminalLink): Promise<void> {
   if (!isRemotePathInsideRoot(folder.remoteRoot, link.remotePath)) {
     throw new Error(`远程路径已超出挂载范围：${link.remotePath}`);
   }
-  try {
-    await openSafsTerminalRemotePath(folder, link.remotePath, link.line, link.column);
-    return;
-  } catch (error) {
-    if (!isRemoteFileNotFound(error) || path.posix.isAbsolute(link.rawPath)) throw error;
-  }
-
-  const session = await pool.get(folder.hostName);
-  bridgeOutput?.debug(`[终端链接] 查找 ${link.rawPath}；root=${link.searchRoot}`);
-  const found = await notificationWindow.withProgress({
-    location: vscode.ProgressLocation.Notification,
-    title: 'SAFS：正在查找远程文件'
-  }, async (_progress, token) => {
-    const controller = new AbortController();
-    const subscription = token.onCancellationRequested(() => controller.abort());
-    try { return await untilCancelled(token, async () => {
-    const search = await findRemotePathCandidates(
-      link.searchRoot,
-      link.rawPath,
-      async (directory) => {
-        try {
-          return await session.readDirectory(directory, controller.signal);
-        } catch (error) {
-          const code = (error as { code?: number | string }).code;
-          if (code === 3 || code === 'EACCES' || code === 'EPERM') return [];
-          throw error;
-        }
-      },
-      { cancelled: () => token.isCancellationRequested }
-    );
-    return { search, cancelled: token.isCancellationRequested };
-    }); } finally { subscription.dispose(); }
-  });
-  if (!found) return;
-  const { search, cancelled } = found;
-  if (cancelled) return;
-  if (search.matches.length === 0) {
-    if (search.truncated) {
-      bridgeOutput?.warn(
-        `[终端链接] 前 5000 个远程条目中未找到 ${link.rawPath}；需要完整路径`
-      );
-      void notificationWindow.showWarningMessage(
-        'SAFS：未找到终端中的文件，请输出完整路径。'
-      );
-      return;
-    }
-    throw new Error(
-      `远程文件不存在：${link.remotePath}；当前工作区内也没有同名路径。`
-    );
-  }
-  const selected = search.matches.length === 1
-    ? search.matches[0]
-    : (await vscode.window.showQuickPick(
-      search.matches.map((remotePath) => ({
-        label: path.posix.relative(link.searchRoot, remotePath),
-        description: remotePath,
-        remotePath
-      })),
-      {
-        title: `选择要打开的远程文件：${path.posix.basename(link.rawPath)}`,
-        placeHolder: `找到 ${search.matches.length} 个匹配项`
-      }
-    ))?.remotePath;
-  if (!selected) return;
-  bridgeOutput?.appendLine(
-    `[终端链接] ${link.remotePath} 不存在，已解析到工作区内的 ${selected}`
-  );
-  await openSafsTerminalRemotePath(folder, selected, link.line, link.column);
+  await openSafsTerminalRemotePath(folder, link.remotePath, link.line, link.column);
 }
 
 function localRootForFolder(folder: RemoteFolder): string {
