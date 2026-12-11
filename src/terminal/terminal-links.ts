@@ -14,6 +14,10 @@ export interface TerminalCwdReport {
 
 const terminalTokenPattern = /"[^"\r\n]+"(?::\d+(?::\d+)?)?|'[^'\r\n]+'(?::\d+(?::\d+)?)?|[^\s"']+/gu;
 const locationSuffixPattern = /^(.*?)(?::([1-9]\d*)(?::([1-9]\d*))?)?$/u;
+const plainTextTokens = new Set([
+  'a', 'an', 'and', 'at', 'by', 'error', 'failed', 'for', 'from', 'in', 'is', 'of',
+  'on', 'open', 'or', 'see', 'the', 'then', 'to', 'version', 'with'
+]);
 
 function looksLikeRemotePath(candidate: string): boolean {
   if (!candidate || candidate === '.' || candidate === '..' || candidate.includes('\\')) {
@@ -29,8 +33,11 @@ function looksLikeRemotePath(candidate: string): boolean {
   // Compiler diagnostics commonly print a basename followed by :line:column.
   // Extensionless basenames are accepted when they look like filenames, while
   // short ordinary words remain plain terminal text.
-  return /^(?:[^.:/][^:/]*\.[a-z][a-z0-9_-]*|\.[a-z][a-z0-9_-]*)$/iu.test(candidate)
-    || /^(?:README|LICENSE|Makefile|Dockerfile|Gemfile|Procfile|Justfile|\.gitignore|\.editorconfig)$/iu.test(candidate);
+  if (/^(?:[^.:/][^:/]*\.[a-z][a-z0-9_-]*|\.[a-z][a-z0-9_-]*)$/iu.test(candidate)) {
+    return true;
+  }
+  if (!/^[\p{L}\p{N}_-]+$/u.test(candidate)) return false;
+  return !plainTextTokens.has(candidate.toLowerCase());
 }
 
 function parseTerminalToken(token: string, tokenStart: number): RemoteTerminalPathMatch | undefined {

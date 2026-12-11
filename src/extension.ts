@@ -769,6 +769,11 @@ async function openSafsTerminalRemotePath(
   }));
   if (!target) return;
   if (target === 'directory') {
+    const confirmed = await notificationWindow.showInformationMessage(
+      `是否确认在新窗口打开远程目录？\n${remotePath}`,
+      { modal: true }, '确认'
+    );
+    if (confirmed !== '确认') return;
     await openRemoteDirectory(uri);
     return;
   }
