@@ -63,7 +63,7 @@ async function parse(args: string[]) {
     if (file === '-' || jsonFile === '-') throw new Error('Pass a local file path instead of -');
     const input = jsonFile === undefined ? json : await readFile(jsonFile, 'utf8');
     if (input === '-') throw new Error('--json accepts inline JSON; use --json-file PATH to read a file');
-    const data = input === undefined ? {} : JSON.parse(input);
+    const data = input === undefined ? {} : JSON.parse(input.replace(/^\uFEFF/, ''));
     let values: Record<string, any>;
     if (verb === 'list' && input !== undefined) {
       if (!Array.isArray(data)) throw new Error('List JSON must contain an array of directory requests');
@@ -102,30 +102,26 @@ async function parse(args: string[]) {
       values[key] = value;
     };
     const uploadPaths: string[] = [];
+    let literal = false;
     while (args.length) {
       const flag = args.shift()!;
-      if (verb === 'write' && (flag === '--append' || flag === '--overwrite')) {
+      if (!literal && flag === '--') {
+        literal = true;
+        continue;
+      }
+      if (!literal && verb === 'write' && (flag === '--append' || flag === '--overwrite')) {
         if ('append' in values) throw new Error('Specify at most one write mode: --append or --overwrite');
         assign('append', flag === '--append');
         continue;
       }
-      if ((verb === 'write' && flag === '--allow-empty')
-        || (verb === 'delete' && ['-r', '--recursive'].includes(flag))) {
+      if (!literal && ((verb === 'write' && flag === '--allow-empty')
+        || (verb === 'delete' && ['-r', '--recursive'].includes(flag)))) {
         assign(verb === 'write' ? 'allowEmpty' : 'recursive', true); continue;
       }
-      if (verb === 'delete' && ['-f', '--force'].includes(flag)) {
+      if (!literal && verb === 'delete' && ['-f', '--force'].includes(flag)) {
         assign('force', true); continue;
       }
-      if (flag === '--') {
-        if (verb === 'write') {
-          if (!('path' in values) || args.length !== 1) throw new Error('Pass one text argument after --');
-          assign('content', args.shift());
-          break;
-        }
-        if (verb !== 'exec' || args.length !== 1) throw new Error('Pass one remote command after --');
-        assign('command', args.shift()); break;
-      }
-      if (!flag.startsWith('--')) {
+      if (literal || !flag.startsWith('--')) {
         if (verb === 'upload') { uploadPaths.push(flag); continue; }
         const key = positional[verb]?.find(field => !(field in values));
         if (!key) throw new Error(`Too many arguments for ${verb}`);
