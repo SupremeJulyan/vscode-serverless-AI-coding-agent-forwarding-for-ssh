@@ -69,7 +69,8 @@ export type AgentMcpToolName =
   | 'remote_output'
   | 'remote_edit'
   | 'remote_write'
-  | 'remote_create'
+  | 'remote_create_file'
+  | 'remote_create_dir'
   | 'remote_delete'
   | 'remote_chmod'
   | 'remote_move'
@@ -182,16 +183,21 @@ function toolDefinitions(
       annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false }
     },
     {
-      name: 'remote_create',
-      title: 'Create a remote file or directory',
-      description: 'Creates one new empty or UTF-8 file, or one directory, inside workspaceRoot directly over SFTP. The target must not already exist and its parent directory must already exist. type is file or directory; content is allowed only for files.',
+      name: 'remote_create_file',
+      title: 'Create a remote file',
+      description: 'Creates one new empty file inside workspaceRoot directly over SFTP, creating any missing parent directories. The target file must not already exist.',
       inputSchema: {
         ...workspaceSelector,
-        path: z.string().min(1),
-        type: z.enum(['file', 'directory']),
-        content: z.string().optional()
+        path: z.string().min(1)
       },
       annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false }
+    },
+    {
+      name: 'remote_create_dir',
+      title: 'Create remote directories',
+      description: 'Creates a directory inside workspaceRoot, recursively creating any missing parent directories. Existing directories are accepted.',
+      inputSchema: { ...workspaceSelector, path: z.string().min(1) },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
     },
     {
       name: 'remote_delete',

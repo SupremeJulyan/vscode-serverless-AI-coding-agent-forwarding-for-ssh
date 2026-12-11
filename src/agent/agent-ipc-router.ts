@@ -10,7 +10,7 @@ const routerIdentity = 'safs-ipc-router-v2';
 const cliToolNames = new Set([
   'list_remote_workspaces',
   'current_remote_file', 'remote_list', 'remote_read', 'remote_search',
-  'remote_edit', 'remote_write', 'remote_create', 'remote_delete', 'remote_chmod', 'remote_move',
+  'remote_edit', 'remote_write', 'remote_create_file', 'remote_create_dir', 'remote_delete', 'remote_chmod', 'remote_move',
   'remote_upload', 'remote_download', 'remote_output', 'run_remote_command'
 ]);
 

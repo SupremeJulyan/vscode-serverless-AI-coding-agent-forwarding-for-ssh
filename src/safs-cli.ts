@@ -9,7 +9,7 @@ declare const CLI_VERSION: string;
 const tools: Record<string, string> = {
   workspaces: 'list_remote_workspaces', 'current-file': 'current_remote_file', list: 'remote_list',
   read: 'remote_read', 'find-text': 'remote_search', 'find-name': 'remote_search',
-  edit: 'remote_edit', write: 'remote_write', create: 'remote_create', delete: 'remote_delete',
+  edit: 'remote_edit', write: 'remote_write', create_file: 'remote_create_file', create_dir: 'remote_create_dir', delete: 'remote_delete',
   chmod: 'remote_chmod', move: 'remote_move', upload: 'remote_upload', download: 'remote_download',
   output: 'remote_output', exec: 'run_remote_command'
 };
@@ -17,13 +17,13 @@ const allowed: Record<string, string[]> = {
   workspaces: [], 'current-file': [], list: ['path', 'limit', 'cursor'],
   read: ['offset', 'length', 'head', 'tail', 'start-line', 'line-count'],
   'find-text': ['path', 'query', 'mode'], 'find-name': ['path', 'name'], edit: ['path'],
-  write: ['path'], create: ['path', 'type', 'content'], delete: ['path', 'force'],
+  write: ['path'], create_file: ['path'], create_dir: ['path'], delete: ['path', 'force'],
   chmod: ['path', 'mode'], move: ['source-path', 'target-path'], upload: [], download: [],
   output: ['output-id', 'stream', 'offset', 'length'], exec: []
 };
 const positional: Record<string, string[]> = {
   list: ['path'], read: ['path'], edit: ['path'], write: ['path', 'content'], delete: ['path'],
-  create: ['path', 'type'], 'find-text': ['query', 'path'], 'find-name': ['name', 'path'],
+  create_file: ['path'], create_dir: ['path'], 'find-text': ['query', 'path'], 'find-name': ['name', 'path'],
   chmod: ['path', 'mode'], move: ['sourcePath', 'targetPath'],
   download: ['remotePath', 'localPath'], output: ['outputId', 'stream'], exec: ['command']
 };
@@ -181,10 +181,6 @@ async function parse(args: string[]) {
     }
     if (verb === 'exec' && (typeof values.command !== 'string' || !values.command.trim())) throw new Error('Remote command is required');
     if (verb === 'write' && !('content' in values)) throw new Error('Write content is required. Pass TEXT after PATH, or upload a local file for large replacements.');
-    if (verb === 'create') {
-      if (!['file', 'directory'].includes(values.type)) throw new Error('Create type must be file or directory');
-      if (values.type === 'directory' && 'content' in values) throw new Error('Directory creation does not accept content');
-    }
     return { name: tools[verb], arguments: values };
   } catch (error) { throw new Error(`${error instanceof Error ? error.message : error}\n\n${helpFor(verb)}`); }
 }

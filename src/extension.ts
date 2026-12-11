@@ -3650,7 +3650,7 @@ async function remoteWrite(input: {
 }
 
 async function remoteCreate(input: {
-  mountName: string; path: string; type: 'file' | 'directory'; content?: string;
+  mountName: string; path: string; type: 'file' | 'directory';
 }): Promise<unknown> {
   const { folder } = await mountAndFolder(input.mountName);
   const workspaceRoot = currentWorkspacePath(folder);
@@ -3658,15 +3658,17 @@ async function remoteCreate(input: {
   if (remotePath === workspaceRoot) {
     throw new Error(`The workspace root itself cannot be created: ${input.path}`);
   }
-  if (input.type === 'directory' && input.content !== undefined) {
-    throw new Error('Directory creation does not accept file content.');
-  }
+  if (!['file', 'directory'].includes(input.type)) throw new Error('Create type must be file or directory.');
   const session = await pool.get(folder.hostName);
-  const realParent = await session.realpath(path.posix.dirname(remotePath));
+  const parentPath = path.posix.dirname(remotePath);
+  await session.createDirectory(parentPath);
+  const realParent = await session.realpath(parentPath);
   if (!isRemotePathInsideRoot(workspaceRoot, realParent)) {
-    throw agentWorkspaceBoundaryError(
-      `Create parent escapes workspaceRoot through a symbolic link: ${input.path}`
-    );
+    throw agentWorkspaceBoundaryError(`Create parent escapes workspaceRoot through a symbolic link: ${input.path}`);
+  }
+  if (input.type === 'directory') {
+    await session.createDirectory(remotePath);
+    return { path: remotePath, type: 'directory' };
   }
   try {
     await session.stat(remotePath);
@@ -3674,14 +3676,8 @@ async function remoteCreate(input: {
   } catch (error) {
     if (!isMissingRemoteError(error)) throw error;
   }
-  const uri = vscode.Uri.parse(folderUri(folder, remotePath));
-  if (input.type === 'directory') {
-    await provider.createDirectory(uri);
-    return { path: remotePath, type: 'directory' };
-  }
-  const content = new TextEncoder().encode(input.content ?? '');
-  await provider.writeFile(uri, content, { create: true, overwrite: false });
-  return { path: remotePath, type: 'file', bytes: content.length };
+  await session.writeFile(remotePath, new Uint8Array(), { create: true, overwrite: false });
+  return { path: remotePath, type: 'file', bytes: 0 };
 }
 
 async function remoteEdit(input: {
@@ -5386,7 +5382,8 @@ async function ensureAgentMcpServer(context: vscode.ExtensionContext): Promise<A
     read: (input: any) => remoteRead({ ...input, mountName: forwardedWindowMountName(context, mountName, input.mountName) }),
     edit: (input: any) => remoteEdit({ ...input, mountName: forwardedWindowMountName(context, mountName, input.mountName) }),
     write: (input: any) => remoteWrite({ ...input, mountName: forwardedWindowMountName(context, mountName, input.mountName) }),
-    create: (input: any) => remoteCreate({ ...input, mountName: forwardedWindowMountName(context, mountName, input.mountName) }),
+    createFile: (input: any) => remoteCreate({ ...input, type: 'file', mountName: forwardedWindowMountName(context, mountName, input.mountName) }),
+    createDir: (input: any) => remoteCreate({ ...input, type: 'directory', mountName: forwardedWindowMountName(context, mountName, input.mountName) }),
     delete: (input: any) => remoteDelete({ ...input, mountName: forwardedWindowMountName(context, mountName, input.mountName) }),
     chmod: (input: any) => remoteChmod({ ...input, mountName: forwardedWindowMountName(context, mountName, input.mountName) }),
     move: (input: any) => remoteMove({ ...input, mountName: forwardedWindowMountName(context, mountName, input.mountName) }),
@@ -5551,8 +5548,11 @@ async function ensureAgentBackendServer(context: vscode.ExtensionContext): Promi
         write: async (input) => remoteWrite({
           ...input, mountName: forwardedWindowMountName(context, boundMountName, input.mountName)
         }, context),
-        create: async (input) => remoteCreate({
-          ...input, mountName: forwardedWindowMountName(context, boundMountName, input.mountName)
+        createFile: async (input) => remoteCreate({
+          ...input, type: 'file', mountName: forwardedWindowMountName(context, boundMountName, input.mountName)
+        }),
+        createDir: async (input) => remoteCreate({
+          ...input, type: 'directory', mountName: forwardedWindowMountName(context, boundMountName, input.mountName)
         }),
         delete: async (input) => remoteDelete({
           ...input, mountName: forwardedWindowMountName(context, boundMountName, input.mountName)

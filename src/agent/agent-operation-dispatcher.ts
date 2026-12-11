@@ -18,7 +18,8 @@ export interface AgentOperationCallbacks<Source extends AgentActivitySource> {
     mountName?: string; path: string; edits: Array<{ oldText: string; newText: string }>;
   }): Promise<unknown>;
   write(input: { mountName?: string; path: string; content: string; append?: boolean }): Promise<unknown>;
-  create?(input: { mountName?: string; path: string; type: 'file' | 'directory'; content?: string }): Promise<unknown>;
+  createFile?(input: { mountName?: string; path: string }): Promise<unknown>;
+  createDir?(input: { mountName?: string; path: string }): Promise<unknown>;
   delete(input: { mountName?: string; path: string; recursive?: boolean; force?: boolean }): Promise<unknown>;
   chmod(input: { mountName?: string; path: string; mode: string }): Promise<unknown>;
   move(input: { mountName?: string; sourcePath: string; targetPath: string }): Promise<unknown>;
@@ -78,7 +79,7 @@ export function createAgentOperationRuntime<Source extends AgentActivitySource>(
   const trackedTools = new Set([
     'current_remote_file', 'remote_list', 'remote_read', 'remote_read_many',
     'remote_edit', 'remote_write', 'remote_delete', 'remote_chmod', 'remote_move',
-    'remote_create', 'remote_upload', 'remote_download', 'remote_output', 'remote_search',
+    'remote_create_file', 'remote_create_dir', 'remote_upload', 'remote_download', 'remote_output', 'remote_search',
     'run_remote_command'
   ]);
   const outputScope = async () => {
@@ -110,7 +111,12 @@ export function createAgentOperationRuntime<Source extends AgentActivitySource>(
         try { callbacks.activity?.fail(activityId, error); }
         catch (activityError) { callbacks.log?.(`Agent 活动失败记录失败：${String(activityError)}`); }
       }
-      return options.formatError(error);
+      const message = error instanceof Error ? error.message : String(error);
+      const writeOperation = toolName === 'remote_write' || toolName === 'remote_edit' || toolName === 'remote_create_file' || toolName === 'remote_create_dir';
+      const hintedError = writeOperation
+        ? new Error(`${message}\nIf this may be caused by unsupported characters in the write parameters, use safs download to retrieve the file, then edit it locally and use safs upload to send it back.`)
+        : error;
+      return options.formatError(hintedError);
     }
   };
   return {
@@ -175,10 +181,15 @@ export function dispatchAgentOperation<Source extends AgentActivitySource>(
       return invoke(name, input, () => callbacks.edit(input as Parameters<typeof callbacks.edit>[0]));
     case 'remote_write':
       return invoke(name, input, () => callbacks.write(input as Parameters<typeof callbacks.write>[0]));
-    case 'remote_create':
+    case 'remote_create_file':
       return invoke(name, input, () => {
-        if (!callbacks.create) throw new Error('Remote create is unavailable.');
-        return callbacks.create(input as Parameters<NonNullable<typeof callbacks.create>>[0]);
+        if (!callbacks.createFile) throw new Error('Remote file creation is unavailable.');
+        return callbacks.createFile(input as Parameters<NonNullable<typeof callbacks.createFile>>[0]);
+      });
+    case 'remote_create_dir':
+      return invoke(name, input, () => {
+        if (!callbacks.createDir) throw new Error('Remote directory creation is unavailable.');
+        return callbacks.createDir(input as Parameters<NonNullable<typeof callbacks.createDir>>[0]);
       });
     case 'remote_delete':
       return invoke(name, input, () => callbacks.delete(input as Parameters<typeof callbacks.delete>[0]));

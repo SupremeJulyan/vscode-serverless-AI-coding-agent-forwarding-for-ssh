@@ -70,7 +70,7 @@ function safeToolInput(toolName: string, input: Record<string, unknown> = {}): s
     if (typeof value === 'string') summary[key] = redactSensitiveText(value).slice(0, 500);
     else if (typeof value === 'number' || typeof value === 'boolean') summary[key] = value;
   }
-  if ((toolName === 'remote_write' || toolName === 'remote_create')
+  if (toolName === 'remote_write'
       && typeof input.content === 'string') {
     summary.contentBytes = Buffer.byteLength(input.content, 'utf8');
   }
