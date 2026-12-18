@@ -3,6 +3,7 @@ import { captureMutationBackup } from './remote/mutation-backup';
 import { exceedsDeleteSnapshotLimit } from './remote/delete-snapshot-size';
 import { notificationWindow } from './ui/notification-window';
 import { withTransferProgress } from './ui/transfer-progress';
+import { registerCodexFileDrop } from './ui/codex-file-drop';
 import { refreshWorkspaceUri } from './remote/refresh-workspace-uri';
 import { collectMountAliases, resolveMountAlias } from './config/mount-aliases';
 import { renameDirectoryHistory, renameEnabledMounts, renameMountEntries } from './config/rename-mount-state';
@@ -231,6 +232,7 @@ const backgroundAgentWorkspaces = new Map<string, {
   instanceId: string;
   token: string;
 }>();
+const codexAttachmentDirectories = new Set<string>();
 let backgroundAgentRefresh: Promise<void> | undefined;
 let backgroundAgentStopping = false;
 let agentWorkspaceHeartbeat: NodeJS.Timeout | undefined;
@@ -1912,6 +1914,32 @@ async function transferRemoteFileToLocal(
       onCancelled.dispose();
     }
   });
+}
+
+async function stageCodexAttachment(uri: vscode.Uri): Promise<vscode.Uri | undefined> {
+  const location = parseRemoteUri(uri.toString());
+  const { folder } = await mountAndFolder(location.mountName);
+  const remotePath = remotePathForUri(folder, location.remotePath);
+  const session = await pool.get(folder.hostName);
+  const info = await session.stat(remotePath);
+  if (info.type !== 'file') throw new Error(`只能将普通文件添加到 Codex：${remotePath}`);
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'safs-codex-'));
+  const baseName = path.posix.basename(remotePath)
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '');
+  const safeName = /^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/i.test(baseName)
+    ? `_${baseName}` : baseName || 'attachment';
+  const target = path.join(directory, safeName);
+  let attached = false;
+  try {
+    attached = await transferRemoteFileToLocal(session, remotePath, {
+      size: info.size, mtimeMs: info.mtime
+    }, target, settings().get('agentBackendTimeoutMs', 0), true);
+    if (!attached) return;
+    codexAttachmentDirectories.add(directory);
+    return vscode.Uri.file(target);
+  } finally {
+    if (!attached) await rm(directory, { recursive: true, force: true });
+  }
 }
 
 async function downloadRemoteDirectory(
@@ -6954,6 +6982,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     )
   );
   await refreshRemoteWorkspaceContext();
+  registerCodexFileDrop(context, stageCodexAttachment, guard);
   const gitScm = new RemoteGitScm(async (uri) => {
     const location = parseRemoteUri(uri.toString());
     const { folder } = await mountAndFolder(location.mountName);
@@ -7206,6 +7235,9 @@ export async function deactivate(): Promise<void> {
   if (agentWorkspaceHeartbeat) clearInterval(agentWorkspaceHeartbeat);
   if (agentIpcRouterHeartbeat) clearInterval(agentIpcRouterHeartbeat);
   await discoveryCleanup;
+  await Promise.all([...codexAttachmentDirectories].map(directory =>
+    rm(directory, { recursive: true, force: true }).catch(error => logAsyncFailure('清理 Codex 附件失败', error))
+  ));
   await backendLifecycle.stop();
   await mcpLifecycle.stop();
   backend = undefined;

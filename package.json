@@ -69,6 +69,10 @@
   "contributes": {
     "commands": [
       {
+        "command": "safs.attachFileToCodex",
+        "title": "SAFS：添加文件到 Codex 对话"
+      },
+      {
         "command": "safs.closeRemoteWorkspace",
         "title": "关闭远程工作区窗口",
         "icon": "$(close)"
@@ -335,6 +339,13 @@
       ]
     },
     "views": {
+      "explorer": [
+        {
+          "id": "safs.codexFileDrop",
+          "name": "添加文件到 Codex",
+          "when": "safs.hasRemoteWorkspace"
+        }
+      ],
       "safs": [
         {
           "id": "safs.mounts",
@@ -373,6 +384,10 @@
     ],
     "menus": {
       "commandPalette": [
+        {
+          "command": "safs.attachFileToCodex",
+          "when": "false"
+        },
         {
           "command": "safs.closeRemoteWorkspace",
           "when": "false"
@@ -515,6 +530,11 @@
         }
       ],
       "explorer/context": [
+        {
+          "command": "safs.attachFileToCodex",
+          "when": "resourceScheme == safs && !explorerResourceIsFolder",
+          "group": "safs@6"
+        },
         {
           "command": "safs.openFolder",
           "when": "resourceScheme == safs",
