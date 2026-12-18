@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { homedir } from 'node:os';
 import { remoteFileSystemScheme } from '../ssh2/uri';
 
 const uriListMime = 'text/uri-list';
@@ -6,6 +7,7 @@ const resourcesMime = 'application/vnd.code.resources';
 const codexAttachCommand = 'chatgpt.addFileToThread';
 const viewId = 'safs.codexFileDrop';
 const attachCommand = 'safs.attachFileToCodex';
+const pickLocalCommand = 'safs.pickLocalFilesForCodex';
 
 async function droppedResources(transfer: vscode.DataTransfer): Promise<vscode.Uri[]> {
   const uriList = await transfer.get(uriListMime)?.asString();
@@ -34,7 +36,7 @@ export function registerCodexFileDrop(
   guard: (task: () => Promise<void>) => Promise<unknown>
 ): vscode.TreeDragAndDropController<vscode.TreeItem> {
   const attach = async (resources: vscode.Uri[]) => {
-    const files = new Map(resources.filter(uri => uri.scheme === remoteFileSystemScheme)
+    const files = new Map(resources.filter(uri => uri.scheme === remoteFileSystemScheme || uri.scheme === 'file')
       .map(uri => [uri.toString(), uri]));
     if (!files.size) return;
     await vscode.extensions.getExtension('openai.chatgpt')?.activate();
@@ -44,7 +46,7 @@ export function registerCodexFileDrop(
     const failures: unknown[] = [];
     for (const uri of files.values()) {
       try {
-        const file = await stage(uri);
+        const file = uri.scheme === 'file' ? uri : await stage(uri);
         if (!file) return;
         await vscode.commands.executeCommand(codexAttachCommand, file);
       } catch (error) {
@@ -56,6 +58,10 @@ export function registerCodexFileDrop(
   const target = new vscode.TreeItem('拖动远程文件到这里');
   target.iconPath = new vscode.ThemeIcon('file-add');
   target.tooltip = '将远程文件的本地副本添加到当前 Codex 对话';
+  const pickLocalLabel = '从本机选择文件…';
+  const pickLocal = new vscode.TreeItem(pickLocalLabel);
+  pickLocal.iconPath = new vscode.ThemeIcon('folder-opened');
+  pickLocal.command = { command: pickLocalCommand, title: pickLocalLabel };
   const controller: vscode.TreeDragAndDropController<vscode.TreeItem> = {
     dragMimeTypes: [],
     dropMimeTypes: [uriListMime, resourcesMime],
@@ -66,13 +72,23 @@ export function registerCodexFileDrop(
   context.subscriptions.push(
     vscode.window.createTreeView(viewId, {
       treeDataProvider: {
-        getChildren: element => element ? [] : [target],
+        getChildren: element => element ? [] : [pickLocal, target],
         getTreeItem: item => item
       },
       dragAndDropController: controller
     }),
     vscode.commands.registerCommand(attachCommand, (primary?: vscode.Uri, selection?: vscode.Uri[]) =>
-      guard(() => attach(selection?.length ? selection : primary ? [primary] : [])))
+      guard(() => attach(selection?.length ? selection : primary ? [primary] : []))),
+    vscode.commands.registerCommand(pickLocalCommand, () => guard(async () => {
+      const files = await vscode.window.showOpenDialog({
+        title: '选择要添加到 Codex 的本地文件',
+        defaultUri: vscode.Uri.file(homedir()),
+        canSelectFiles: true,
+        canSelectFolders: false,
+        canSelectMany: true
+      });
+      if (files) await attach(files.filter(uri => uri.scheme === 'file'));
+    }))
   );
   return controller;
 }

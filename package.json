@@ -69,6 +69,10 @@
   "contributes": {
     "commands": [
       {
+        "command": "safs.pickLocalFilesForCodex",
+        "title": "SAFS：从本机选择文件并添加到 Codex"
+      },
+      {
         "command": "safs.attachFileToCodex",
         "title": "SAFS：添加文件到 Codex 对话"
       },
@@ -384,6 +388,10 @@
     ],
     "menus": {
       "commandPalette": [
+        {
+          "command": "safs.pickLocalFilesForCodex",
+          "when": "safs.hasRemoteWorkspace"
+        },
         {
           "command": "safs.attachFileToCodex",
           "when": "false"
