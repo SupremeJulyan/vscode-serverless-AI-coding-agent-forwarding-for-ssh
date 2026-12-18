@@ -107,7 +107,7 @@ function writeTargets(segment: string): string[] {
 
 /** Return explicit, statically resolved write destinations for remote realpath checks. */
 export function remoteCommandWriteTargets(
-  command: string, initialCwd: string
+  command: string, initialCwd: string, workingDirectories?: Set<string>
 ): string[] {
   let currentCwd = path.posix.normalize(initialCwd);
   const targets: string[] = [];
@@ -119,7 +119,10 @@ export function remoteCommandWriteTargets(
       const requested = positionalArguments(words.slice(commandIndex + 1))[0];
       const resolved = requested && requested !== '-'
         ? resolveTarget(currentCwd, requested) : requested ?? '~';
-      if (resolved?.startsWith('/')) currentCwd = resolved;
+      if (resolved?.startsWith('/')) {
+        currentCwd = resolved;
+        workingDirectories?.add(resolved);
+      }
     }
     for (const rawTarget of writeTargets(segment)) {
       const resolved = resolveTarget(currentCwd, rawTarget);

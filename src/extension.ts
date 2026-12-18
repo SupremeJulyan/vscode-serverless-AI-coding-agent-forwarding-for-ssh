@@ -140,7 +140,7 @@ import { shellQuote } from './shared/shell-quote';
 import {
   evaluateBackendCommandPolicy, readBackendCommandPolicySettings
 } from './security/command-policy';
-import { remoteCommandBoundaryViolation, remoteCommandRealpathBoundaryViolation } from './security/remote-command-boundary';
+import { remoteCommandBoundaryViolation, remoteCommandRealpathBoundaryViolation, remoteCommandWriteTargets } from './security/remote-command-boundary';
 import { testLoopbackProxy } from './platform/proxy-diagnostic';
 import { remoteConnectionShortcutHint } from './ui/shortcut-hint';
 import {
@@ -2639,8 +2639,9 @@ async function executeTerminalOnlyCommand(input: {
     `[CLI 命令日志] 写入失败：${error instanceof Error ? error.message : String(error)}`
   ));
   if (!policy.allowed) {
-    throw new Error(
-      `SAFS denied this high-risk command (rule: ${policy.matched}): ${policy.redactedCommand}`
+    throw new AgentToolError('POLICY_DENIED',
+      `SAFS denied this high-risk command (rule: ${policy.matched}): ${policy.redactedCommand}`,
+      { phase: 'preflight', commandExecuted: false, retryable: false }
     );
   }
   const controller = new AbortController();
@@ -3797,9 +3798,35 @@ async function executeRemoteCommand(
     throw agentWorkspaceBoundaryError(`remoteCwd is outside workspaceRoot: ${input.remoteCwd}`);
   }
   const session = await pool.get(mount.host);
-  const [realWorkspaceRoot, remoteCwd] = await Promise.all([
-    session.realpath(workspaceRoot), session.realpath(requestedCwd)
-  ]);
+  const resolveDirectory = async (target: string, operation: 'workspace-root' | 'working-directory') => {
+    const safePath = redactSensitiveText(target);
+    const details = { phase: 'preflight', commandExecuted: false, operation, path: safePath };
+    try {
+      const resolved = await session.statResolved(target);
+      if (resolved.stat.type === 'directory') return resolved.path;
+    } catch (error) {
+      const code = String((error as NodeJS.ErrnoException).code);
+      if (code === 'ENOENT' || code === '2') {
+        const cwd = operation === 'working-directory';
+        throw new AgentToolError(cwd ? 'WORKING_DIRECTORY_NOT_FOUND' : 'PATH_NOT_FOUND',
+          `Remote directory does not exist: ${safePath}`, {
+            ...details, retryable: cwd,
+            hint: cwd ? 'Verify the path. If an earlier step creates it, run that step separately and retry the remaining command.'
+              : 'Check that the original workspace directory still exists.'
+          });
+      }
+      if (['EACCES', 'EPERM', '3'].includes(code)) {
+        throw new AgentToolError('PERMISSION_DENIED', `Cannot access remote directory: ${safePath}`,
+          { ...details, retryable: false, hint: 'Check remote directory access permissions.' });
+      }
+      throw error;
+    }
+    throw new AgentToolError('PATH_TYPE', `Remote path is not a directory: ${safePath}`,
+      { ...details, retryable: false, hint: 'Check the directory argument and list its parent.' });
+  };
+  const realWorkspaceRoot = await resolveDirectory(workspaceRoot, 'workspace-root');
+  const remoteCwd = requestedCwd === workspaceRoot ? realWorkspaceRoot
+    : await resolveDirectory(requestedCwd, 'working-directory');
   if (!isRemotePathInsideRoot(realWorkspaceRoot, remoteCwd)) {
     throw agentWorkspaceBoundaryError(`remoteCwd escapes workspaceRoot through a symbolic link: ${requestedCwd}`);
   }
@@ -3840,6 +3867,16 @@ async function executeRemoteCommand(
         ? `The command cannot change its working directory outside workspaceRoot: ${target}`
         : `The command cannot write outside workspaceRoot: ${target}. Use a structured SAFS file operation and do not bypass it with exec.`
     );
+  }
+  const workingDirectories = new Set<string>();
+  remoteCommandWriteTargets(input.command, requestedCwd, workingDirectories);
+  for (const target of workingDirectories) {
+    const resolved = await resolveDirectory(target, 'working-directory');
+    if (!isRemotePathInsideRoot(realWorkspaceRoot, resolved)) {
+      throw agentWorkspaceBoundaryError(
+        `The command cannot change its working directory outside workspaceRoot: ${redactSensitiveText(target)}`
+      );
+    }
   }
   const realpathViolation = await remoteCommandRealpathBoundaryViolation(
     input.command, realWorkspaceRoot, remoteCwd,

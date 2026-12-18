@@ -4,6 +4,7 @@ import { join, dirname, resolve } from 'node:path';
 import { ipcRequest } from './agent/agent-ipc';
 import { resolveWorkspaceId } from './agent/workspace-id';
 import { help, commandHelp } from './cli/cli-help';
+import { failure, guideResult } from './cli/recovery';
 
 declare const CLI_VERSION: string;
 const tools: Record<string, string> = {
@@ -256,11 +257,17 @@ async function main() {
   if (raw && request.name !== 'run_remote_command') throw new Error('--raw is only valid for exec');
   let result = await invoke(config, request);
   const code = exitCode(result);
+  const conciseMessage = code && result !== null ? concise(result) : '';
+  guideResult(result);
   if (code && !(request.name === 'remote_search' && result.status === 'no_matches')
     && (request.name !== 'run_remote_command' || result.code || result.status === 'error')) {
-    const message = verbose ? JSON.stringify(result) : concise(result);
+    const failed = result.results?.find((entry: any) => entry.status === 'error') ?? result;
+    const message = verbose ? JSON.stringify(result)
+      : [conciseMessage, failed.hint].filter(Boolean).join('\nHint: ');
     if (!['remote_list', 'remote_read'].includes(request.name) || !Array.isArray(result.results)) {
-      throw new Error(message);
+      process.stderr.write(`SAFS: ${redact(message)}\n`);
+      process.exitCode = code;
+      return;
     }
     process.stderr.write(`SAFS: ${redact(message)}\n`);
   }
@@ -280,4 +287,8 @@ async function main() {
   } else console.log(JSON.stringify(result));
   process.exitCode = code;
 }
-main().catch(error => { process.stderr.write(`SAFS: ${redact(error instanceof Error ? error.message : String(error))}\n`); process.exitCode = 1; });
+main().catch(error => {
+  const result = failure(redact(error instanceof Error ? error.message : String(error)));
+  process.stderr.write(`SAFS: ${result.message}\nHint: ${result.hint}\n`);
+  process.exitCode = 1;
+});
