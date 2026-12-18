@@ -2,6 +2,7 @@ import { localMutationBackupRoot, pruneLocalMutationBackups } from './remote/loc
 import { captureMutationBackup } from './remote/mutation-backup';
 import { exceedsDeleteSnapshotLimit } from './remote/delete-snapshot-size';
 import { notificationWindow } from './ui/notification-window';
+import { withTransferProgress } from './ui/transfer-progress';
 import { refreshWorkspaceUri } from './remote/refresh-workspace-uri';
 import { collectMountAliases, resolveMountAlias } from './config/mount-aliases';
 import { renameDirectoryHistory, renameEnabledMounts, renameMountEntries } from './config/rename-mount-state';
@@ -1779,19 +1780,14 @@ async function visualDownload(
   if (!folder) throw new Error(`远程挂载未连接：${location.mountName}`);
   const remotePath = remotePathForUri(folder, location.remotePath);
   bridgeOutput?.info(`[下载] 准备；remote=${remotePath}`);
-  // 获取连接和远程类型都可能触发 SSH 握手。先显示可取消的准备通知，避免用户
-  // 在连接较慢时点击后看不到任何反馈，误以为目录下载命令没有生效。
-  const prepared = await notificationWindow.withProgress({
-    location: vscode.ProgressLocation.Notification,
-    title: 'SAFS：正在准备下载'
-  }, async (progress, token) => {
+  const pendingTarget = forcedLocalPath ?? '待选择目标';
+  const prepared = await withTransferProgress('SAFS：正在准备下载', remotePath, pendingTarget, async (_progress, token) => {
     const controller = new AbortController();
     const cancellation = token.onCancellationRequested(() => controller.abort());
     let timedOut = false;
     const timeout = transferTimeoutMs && transferTimeoutMs > 0
       ? setTimeout(() => { timedOut = true; controller.abort(); }, transferTimeoutMs)
       : undefined;
-    progress.report({ message: '正在连接并读取远程文件信息…' });
     try {
       const session = await pool.get(folder.hostName, controller.signal);
       const stat = await session.stat(remotePath, controller.signal);
@@ -1849,10 +1845,7 @@ async function transferRemoteFileToLocal(
   const totalBytes = remote.size;
   const baseName = path.posix.basename(remotePath);
   const partPath = localTransferTempPath(target);
-  return notificationWindow.withProgress({
-    location: vscode.ProgressLocation.Notification,
-    title: 'SAFS：正在下载文件'
-  }, async (progress, token) => {
+  return withTransferProgress('SAFS：正在下载文件', remotePath, target, async (progress, token) => {
     const controller = new AbortController();
     const onCancelled = token.onCancellationRequested(() => controller.abort());
     let timedOut = false;
@@ -1860,20 +1853,18 @@ async function transferRemoteFileToLocal(
       ? setTimeout(() => { timedOut = true; controller.abort(); }, transferTimeoutMs)
       : undefined;
     let cumulative = 0;
-    // 立即上报一次，让通知一出现就显示当前文件大小。
     progress.report({
-      message: `${formatDownloadBytes(cumulative)} / ${formatDownloadBytes(totalBytes)}（0%）`
+      message: `0/1 个文件 · ${formatDownloadBytes(cumulative)} / ${formatDownloadBytes(totalBytes)}`
     });
     try {
       const source = await session.readFileStream(remotePath, controller.signal);
       await writeStreamToFile(source, partPath, {
         onDelta: (delta) => {
           cumulative += delta;
-          const percent = totalBytes > 0 ? cumulative / totalBytes * 100 : 0;
           progress.report({
             message: totalBytes > 0
-              ? `${formatDownloadBytes(cumulative)} / ${formatDownloadBytes(totalBytes)}（${Math.floor(percent)}%）`
-              : formatDownloadBytes(cumulative),
+              ? `0/1 个文件 · ${formatDownloadBytes(cumulative)} / ${formatDownloadBytes(totalBytes)}`
+              : `0/1 个文件 · ${formatDownloadBytes(cumulative)}`,
             increment: totalBytes > 0 ? delta / totalBytes * 100 : undefined
           });
         },
@@ -1891,7 +1882,7 @@ async function transferRemoteFileToLocal(
         message: `完成：${formatDownloadBytes(totalBytes)}`,
         increment: totalBytes > 0 ? 100 - cumulative / totalBytes * 100 : undefined
       });
-      if (!quiet) showTransferCompleted(`下载完成：${baseName} · 1 个文件，${formatDownloadBytes(cumulative)} → ${target}`);
+      if (!quiet) bridgeOutput?.appendLine(`[传输完成] 下载完成：${baseName} · 1 个文件，${formatDownloadBytes(cumulative)} → ${target}`);
       return true;
     } catch (error) {
       await rm(partPath, { force: true }).catch(() => undefined);
@@ -1928,10 +1919,7 @@ async function downloadRemoteDirectory(
   }
   const selectedTargetRoot = targetRoot;
   bridgeOutput?.info(`[目录下载] remote=${remotePath}；local=${selectedTargetRoot}`);
-  return notificationWindow.withProgress({
-    location: vscode.ProgressLocation.Notification,
-    title: 'SAFS：正在下载目录'
-  }, async (progress, token) => {
+  return withTransferProgress('SAFS：正在下载目录', remotePath, selectedTargetRoot, async (progress, token) => {
     const controller = new AbortController();
     const onCancelled = token.onCancellationRequested(() => controller.abort());
     let timedOut = false;
@@ -1939,7 +1927,7 @@ async function downloadRemoteDirectory(
       ? setTimeout(() => { timedOut = true; controller.abort(); }, transferTimeoutMs)
       : undefined;
     let lastReportAt = 0;
-    progress.report({ message: '正在发现文件并开始下载…' });
+    progress.report({ message: '0 个文件 · 0 B' });
     try {
       // Bound concurrency and apply backpressure while discovering the tree.
       const result = await downloadRemoteDirectoryTree({
@@ -1955,11 +1943,11 @@ async function downloadRemoteDirectory(
           if (lastReportAt > 0 && now - lastReportAt < 100) return;
           lastReportAt = now;
           progress.report({
-            message: `${state.phase === 'scanning' ? '正在发现并下载' : '正在下载'}：${
+            message: `${
               state.completedFiles
             }/${state.discoveredFiles} 个文件 · ${
               formatDownloadBytes(state.transferredBytes)
-            }`
+            }/${formatDownloadBytes(state.discoveredBytes)}`
           });
         },
         log: (message) => bridgeOutput?.appendLine(message)
@@ -1969,7 +1957,7 @@ async function downloadRemoteDirectory(
           formatDownloadBytes(result.transferredBytes)
         }）`
       });
-      if (!quiet) showTransferCompleted(`目录下载完成：${baseName} · ${result.files} 个文件，${formatDownloadBytes(result.transferredBytes)} → ${selectedTargetRoot}`);
+      if (!quiet) bridgeOutput?.appendLine(`[传输完成] 目录下载完成：${baseName} · ${result.files} 个文件，${formatDownloadBytes(result.transferredBytes)} → ${selectedTargetRoot}`);
       return true;
     } catch (error) {
       if (controller.signal.aborted) {
@@ -2015,10 +2003,7 @@ async function visualUpload(
   if (!picked) return false;
   const targetDir = picked.startsWith('/') ? picked : path.posix.join(defaultDirectory, picked);
   bridgeOutput?.info(`[上传] mount=${mount.name}；target=${targetDir}`);
-  return notificationWindow.withProgress({
-    location: vscode.ProgressLocation.Notification,
-    title: 'SAFS：正在上传文件'
-  }, async (progress, token) => {
+  return withTransferProgress('SAFS：正在上传文件', sources.join('、'), `${mount.name}:${targetDir}`, async (progress, token) => {
     const controller = new AbortController();
     const onCancelled = token.onCancellationRequested(() => controller.abort());
     let timedOut = false;
@@ -2026,7 +2011,7 @@ async function visualUpload(
       ? setTimeout(() => { timedOut = true; controller.abort(); }, transferTimeoutMs)
       : undefined;
     let lastReport = 0;
-    progress.report({ message: '正在发现文件并上传…' });
+    progress.report({ message: '0 个文件 · 0 B' });
     try {
       const result = await uploadRemoteTree({
         session, sources, targetDir, signal: controller.signal,
@@ -2039,16 +2024,16 @@ async function visualUpload(
           if (now - lastReport < 100) return;
           lastReport = now;
           progress.report({
-            message: `已完成 ${state.completed}/${state.discovered} 个 · ${
+            message: `${state.completed}/${state.discovered} 个文件 · ${
               formatDownloadBytes(state.bytes)
-            }`
+            }/${formatDownloadBytes(state.discoveredBytes)}`
           });
         }
       });
       progress.report({
         message: `完成：${result.completed} 个文件（${formatDownloadBytes(result.bytes)}）`
       });
-      showTransferCompleted(`上传完成：${result.completed} 个文件，${formatDownloadBytes(result.bytes)} → ${mount.name}:${targetDir}`);
+      bridgeOutput?.appendLine(`[传输完成] 上传完成：${result.completed} 个文件，${formatDownloadBytes(result.bytes)} → ${mount.name}:${targetDir}`);
       return true;
     } catch (error) {
       if (controller.signal.aborted) {

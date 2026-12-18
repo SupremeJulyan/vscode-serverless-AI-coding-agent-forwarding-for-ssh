@@ -13,6 +13,7 @@ export interface RemoteDirectoryDownloadProgress {
   discoveredFiles: number;
   discoveredDirectories: number;
   completedFiles: number;
+  discoveredBytes: number;
   transferredBytes: number;
 }
 
@@ -54,6 +55,7 @@ export async function downloadRemoteDirectoryTree(options: {
   let discoveredFiles = 0;
   let discoveredDirectories = 0;
   let completedFiles = 0;
+  let discoveredBytes = 0;
   let transferredBytes = 0;
   let firstError: unknown;
   const active = new Set<Promise<void>>();
@@ -62,7 +64,7 @@ export async function downloadRemoteDirectoryTree(options: {
     phase: RemoteDirectoryDownloadProgress['phase'], currentFile?: string
   ): void => options.onProgress?.({
     phase, currentFile, discoveredFiles, discoveredDirectories,
-    completedFiles, transferredBytes
+    completedFiles, discoveredBytes, transferredBytes
   });
   const localTarget = async (relative: string): Promise<string> => {
     const target = relative
@@ -92,6 +94,8 @@ export async function downloadRemoteDirectoryTree(options: {
     task = (async () => {
       const target = await localTarget(relative);
       const info = await options.session.stat(remoteFile, controller.signal);
+      discoveredBytes += info.size;
+      report('scanning', relative);
       const partPath = localTransferTempPath(target);
       try {
         const source = await options.session.readFileStream(remoteFile, controller.signal);

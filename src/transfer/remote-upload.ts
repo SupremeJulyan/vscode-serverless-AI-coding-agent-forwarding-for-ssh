@@ -17,7 +17,7 @@ export async function uploadRemoteTree(options: {
   signal?: AbortSignal;
   verifyFile?: (remote: string) => Promise<void>;
   onProgress?: (state: {
-    completed: number; discovered: number; bytes: number; current: string;
+    completed: number; discovered: number; discoveredBytes: number; bytes: number; current: string;
   }) => void;
   log?: (message: string) => void;
 }): Promise<{ completed: number; bytes: number }> {
@@ -32,8 +32,9 @@ export async function uploadRemoteTree(options: {
   const destinations = new Set<string>();
   let failure: unknown;
   let completed = 0, discovered = 0, bytes = 0;
+  let discoveredBytes = 0;
   const check = () => { signal.throwIfAborted(); };
-  const report = (current: string) => options.onProgress?.({ completed, discovered, bytes, current });
+  const report = (current: string) => options.onProgress?.({ completed, discovered, discoveredBytes, bytes, current });
   const missing = (error: unknown) => [2, 'ENOENT'].includes((error as { code: number | string }).code);
   const ensure = (dir: string): Promise<void> => {
     let pending = directories.get(dir);
@@ -114,6 +115,8 @@ export async function uploadRemoteTree(options: {
       if (active.size >= 4) await Promise.race(active);
       check();
       discovered++;
+      discoveredBytes += entry.size;
+      report(remote);
       let task: Promise<void>;
       task = upload(local, remote).catch(fail).finally(() => active.delete(task));
       active.add(task);
