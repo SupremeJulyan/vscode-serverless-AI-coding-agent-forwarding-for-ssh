@@ -90,7 +90,7 @@ import {
 } from './config/authentication';
 import { AgentBackendServer, AgentToolError } from './agent/agent-backend';
 import { BackendLifecycle } from './agent/backend-lifecycle';
-import { writeWorkspaceId } from './agent/workspace-id';
+import { findWorkspaceId, writeWorkspaceId } from './agent/workspace-id';
 import { AgentIpcRouter, workspaceIdFor } from './agent/agent-ipc-router';
 import { ipcPath } from './agent/agent-ipc';
 import { AgentMcpServer } from './mcp/agent-mcp';
@@ -221,6 +221,18 @@ let agentActivityStore: AgentActivityStore;
 let agentActivityView: AgentActivityViewProvider;
 const agentInstanceId = randomBytes(12).toString('hex');
 const agentWorkspacePublisher = new AgentWorkspacePublisher(agentInstanceId);
+const backgroundAgentScope = new AsyncLocalStorage<{
+  mountName: string; remotePath: string; endpointKey: string;
+}>();
+const backgroundAgentConnection = new AsyncLocalStorage<boolean>();
+const backgroundAgentWorkspaces = new Map<string, {
+  publisher: AgentWorkspacePublisher;
+  server: AgentBackendServer;
+  instanceId: string;
+  token: string;
+}>();
+let backgroundAgentRefresh: Promise<void> | undefined;
+let backgroundAgentStopping = false;
 let agentWorkspaceHeartbeat: NodeJS.Timeout | undefined;
 let lastAgentDiscoveryState = '';
 let lastForwardingSignature = '';
@@ -477,8 +489,10 @@ async function resolveStoredHostPassword(
   if (pending) return wait(pending);
   const operation = resolveHostCredential(host, context.secrets, {
     sessionPasswords,
-    promptPassword: () => promptSshPassword(`${host.user}@${host.ip}:${host.port ?? 22}`, credentialCancellation.getStore()),
-    promptPrivateKey: () => selectPrivateKey(host),
+    promptPassword: () => backgroundAgentConnection.getStore()
+      ? Promise.resolve(undefined)
+      : promptSshPassword(`${host.user}@${host.ip}:${host.port ?? 22}`, credentialCancellation.getStore()),
+    promptPrivateKey: () => backgroundAgentConnection.getStore() ? Promise.resolve(undefined) : selectPrivateKey(host),
     savePrivateKey: async keyPath => {
       const config = await readConfig();
       const current = config.hosts.find(candidate => hostPasswordKey(candidate) === key);
@@ -2123,6 +2137,7 @@ async function ensureRemoteTerminalDirectory(
 }
 
 function activeAgentCommandTerminal(): vscode.Terminal | undefined {
+  if (backgroundAgentScope.getStore()) return undefined;
   const terminal = agentCommandTerminal;
   return (!hasRemoteWorkspaceContext() || agentTerminalDirectMode)
     && terminal && agentCommandTerminalCwd
@@ -3261,7 +3276,13 @@ async function mountAndFolder(mountName: string): Promise<{
   const config = await readConfig();
   const mount = config.mounts.find((candidate) => candidate.name === mountName);
   if (!mount) throw new Error(`Remote mount does not exist: ${mountName}`);
-  return { mount, folder: await ensureFolder(mount) };
+  const folder = await ensureFolder(mount);
+  const background = backgroundAgentScope.getStore();
+  if (background && (!forwardsOnActivation() || background.mountName !== mountName
+    || background.endpointKey !== folder.endpointKey)) {
+    throw new AgentToolError('REMOTE_WORKSPACE_NOT_FOUND', 'The account configuration changed. List workspaces again.');
+  }
+  return { mount, folder };
 }
 
 function windowBoundMountName(boundMountName: string, requested?: string): string {
@@ -3277,7 +3298,7 @@ function forwardedWindowMountName(
   context: vscode.ExtensionContext, boundMountName: string, requested?: string
 ): string {
   const enabled = new Set(context.globalState.get<string[]>(aiForwardMountsKey, []));
-  if (!enabled.has(boundMountName)) {
+  if (backgroundAgentScope.getStore()?.mountName !== boundMountName && !enabled.has(boundMountName)) {
     throw new Error(`Agent forwarding is not enabled: ${boundMountName}`);
   }
   return windowBoundMountName(boundMountName, requested);
@@ -3412,6 +3433,8 @@ async function localTransferRoot(folder: RemoteFolder): Promise<string> {
 
 /** The remote directory currently open in this window, or the login home. */
 function currentWorkspacePath(folder: RemoteFolder): string {
+  const background = backgroundAgentScope.getStore();
+  if (background?.mountName === folder.mountName) return background.remotePath;
   const location = currentRemoteLocation();
   if (location && location.mountName === folder.mountName) {
     return location.remotePath;
@@ -4831,13 +4854,13 @@ class RemoteFoldersProvider implements vscode.TreeDataProvider<TreeElement> {
   private getMountTreeItem(mount: MountConfig): vscode.TreeItem {
     const connectionState = pool.state(mount.host);
     const connected = registry.get(mount.name) !== undefined && connectionState === 'connected';
-const aiForwarded = this.context.globalState
+    const aiForwarded = this.context.globalState
       .get<string[]>(aiForwardMountsKey, []).includes(mount.name);
-      const workspaces = discoverAgentWorkspaces().filter((workspace) =>
-        !workspace.agentInterface || workspace.agentInterface === agentInterface()
-      );
-    const forwarding = aiForwarded
-      && workspaces.some((workspace) => workspace.mountName === mount.name);
+    const forwarding = discoverAgentWorkspaces().some(workspace =>
+      workspace.mountName === mount.name
+      && (!workspace.agentInterface || workspace.agentInterface === agentInterface())
+      && (workspace.background ? forwardsOnActivation() : aiForwarded)
+    );
     const forwardingError = forwardingRecoveryError?.mountName === mount.name || !!cliSetupError;
     const item = new vscode.TreeItem(mount.name);
     const connectionLabel = connected
@@ -4845,12 +4868,12 @@ const aiForwarded = this.context.globalState
       : connectionState === 'connecting' || connectionState === 'reconnecting'
         ? '连接中'
         : connectionState === 'error' ? '连接错误' : '未连接';
-  item.description = forwarding ? 'Agent 转发中'
+    item.description = forwarding ? 'Agent 转发中'
       : forwardingError ? 'Agent 转发错误' : aiForwarded ? '' : 'Agent 未连接';
     item.iconPath = new vscode.ThemeIcon(
       'circle-filled',
-      new vscode.ThemeColor(forwardingError ? 'testing.iconFailed'
-        : forwarding ? 'testing.iconPassed' : aiForwarded ? 'testing.iconQueued' : 'disabledForeground')
+      new vscode.ThemeColor(forwarding ? 'testing.iconPassed'
+        : forwardingError ? 'testing.iconFailed' : aiForwarded ? 'testing.iconQueued' : 'disabledForeground')
     );
     item.contextValue = [
       'safs.connection',
@@ -4903,11 +4926,11 @@ const aiForwarded = this.context.globalState
       && connectionState === 'connected';
     const aiForwarded = this.context.globalState
       .get<string[]>(aiForwardMountsKey, []).includes(item.hostName);
-    const workspaces = discoverAgentWorkspaces().filter((workspace) =>
-      !workspace.agentInterface || workspace.agentInterface === agentInterface()
+    const forwarding = discoverAgentWorkspaces().some(workspace =>
+      workspace.mountName === item.hostName
+      && (!workspace.agentInterface || workspace.agentInterface === agentInterface())
+      && (workspace.background ? forwardsOnActivation() : aiForwarded)
     );
-    const forwarding = aiForwarded
-      && workspaces.some((workspace) => workspace.mountName === item.hostName);
     const forwardingError = forwardingRecoveryError?.mountName === item.hostName || !!cliSetupError;
     treeItem.description = forwarding ? 'Agent 转发中'
       : forwardingError ? 'Agent 转发错误' : aiForwarded ? '' : 'Agent 未连接';
@@ -5450,17 +5473,33 @@ async function ensureAgentBackendServer(context: vscode.ExtensionContext): Promi
   const boundMountName = terminalInfo?.mount.name ?? location?.mountName;
   if (!boundMountName) throw new Error('当前窗口不是 Serverless Remote 工作区');
   if (backendLifecycle.mountName === boundMountName && backend) return backend;
-  backend = await backendLifecycle.ensure(boundMountName, async () => {
-    const token = await agentBackendToken(context);
-    agentTrace('CLI', `创建窗口级 CLI，绑定挂载 ${boundMountName}`);
+  backend = await backendLifecycle.ensure(boundMountName, async () =>
+    createAgentBackendServer(context, boundMountName, await agentBackendToken(context)));
+  backendBoundMountName = boundMountName;
+  agentTrace('CLI', `CLI 已运行，IPC=${backend.socketPath}`);
+  return backend;
+}
+
+async function createAgentBackendServer(
+  context: vscode.ExtensionContext, boundMountName: string, token: string,
+  background?: { remotePath: string; endpointKey: string }
+): Promise<AgentBackendServer> {
+    const backgroundPath = background?.remotePath;
     const server = new AgentBackendServer(
       token,
       {
-        toolProfile: windowOperationProfile,
+        toolProfile: backgroundPath ? () => 'full' : windowOperationProfile,
         listFolders: async () => (await forwardedFolders(context)).filter(
           (folder) => folder.name === boundMountName
         ),
         currentWorkspace: async () => {
+          if (backgroundPath) {
+            const { mount, folder } = await mountAndFolder(boundMountName);
+            return {
+              name: mount.name, workspaceUri: folderUri(folder, backgroundPath),
+              workspaceRoot: backgroundPath, host: mount.host
+            };
+          }
           const location = hasRemoteWorkspaceContext() ? currentRemoteLocation() : undefined;
           const terminalInfo = agentCommandTerminal
             ? managedRemoteTerminals.get(agentCommandTerminal)
@@ -5486,7 +5525,7 @@ async function ensureAgentBackendServer(context: vscode.ExtensionContext): Promi
             host: mount.host
           };
         },
-        currentFile: (input) => activeRemoteFile(input.mountName),
+        currentFile: (input) => backgroundPath ? Promise.resolve(null) : activeRemoteFile(input.mountName),
         list: async (input) => remoteList({
           ...input, mountName: forwardedWindowMountName(context, boundMountName, input.mountName)
         }),
@@ -5567,7 +5606,7 @@ async function ensureAgentBackendServer(context: vscode.ExtensionContext): Promi
               : undefined;
             const terminalOnly = activeAgentCommandTerminal() !== undefined
               && terminalInfo?.mount.name === boundMountName;
-            if ((!terminalOnly && (!location || location.mountName !== boundMountName))
+            if ((!backgroundPath && !terminalOnly && (!location || location.mountName !== boundMountName))
               || !folder) return undefined;
             return agentActivityStore.start({
               ...entry,
@@ -5597,15 +5636,13 @@ async function ensureAgentBackendServer(context: vscode.ExtensionContext): Promi
         },
         audit: auditBackendTool,
         log: (message) => logBackendMessage('Agent CLI', message)
-      }
+      },
+      task => background
+        ? backgroundAgentScope.run({ mountName: boundMountName, ...background }, task)
+        : task()
     );
     await server.start();
     return server;
-  });
-  backendBoundMountName = boundMountName;
-  agentTrace('CLI', '启动窗口级 CLI IPC 服务');
-  agentTrace('CLI', `CLI 已运行，IPC=${backend.socketPath}`);
-  return backend;
 }
 
 async function publishAgentWorkspace(context: vscode.ExtensionContext): Promise<void> {
@@ -5694,6 +5731,90 @@ async function publishAgentWorkspace(context: vscode.ExtensionContext): Promise<
   }
 }
 
+function forwardsOnActivation(): boolean {
+  return cliEnabled() && settings().get('agentForwardingStart') === 'extensionActivation';
+}
+
+async function removeBackgroundAgentWorkspaces(keep = new Set<string>()): Promise<void> {
+  await Promise.all([...backgroundAgentWorkspaces].map(async ([key, workspace]) => {
+    if (keep.has(key)) return;
+    backgroundAgentWorkspaces.delete(key);
+    try {
+      await workspace.publisher.stop();
+    } finally {
+      await workspace.server.stop();
+    }
+  }));
+}
+
+function refreshBackgroundAgentWorkspaces(context: vscode.ExtensionContext): Promise<void> {
+  if (backgroundAgentRefresh) return backgroundAgentRefresh;
+  backgroundAgentRefresh = backgroundAgentConnection.run(true, async () => {
+    if (backgroundAgentStopping || !forwardsOnActivation()) {
+      await removeBackgroundAgentWorkspaces();
+      return;
+    }
+    startAgentIpcRouterLeadership(context);
+    const router = await ensureAgentIpcRouter(context);
+    if (!router.leader) return;
+    const config = await readConfig();
+    const history = await getDirectoryHistory(context);
+    const keep = new Set<string>();
+    await Promise.all(config.mounts.map(async (mount) => {
+      const host = resolveMount(config, mount).hostConfig;
+      if (!host.user.trim()) return;
+      try {
+        const folder = await ensureFolder(mount);
+        const session = await pool.get(mount.host);
+        const directories = new Set([folder.defaultRemotePath ?? folder.remoteRoot, ...(history[mount.name] ?? [])]);
+        for (const remotePath of directories) {
+          if (backgroundAgentStopping || !forwardsOnActivation()) break;
+          if (!path.posix.isAbsolute(remotePath)) continue;
+          const key = JSON.stringify([mount.name, folder.endpointKey, remotePath]);
+          try {
+            let workspace = backgroundAgentWorkspaces.get(key);
+            if (!workspace) {
+              const resolved = await session.statResolved(remotePath);
+              if (resolved.stat.type !== 'directory') continue;
+              const instanceId = randomBytes(12).toString('hex');
+              const token = randomBytes(24).toString('hex');
+              const endpointKey = folder.endpointKey;
+              if (!endpointKey) continue;
+              const localRoot = await ensureAgentCwdSubdirectory(
+                localRootForFolder(folder), folder.remoteRoot, remotePath
+              );
+              await writePlaceholderGuidance(localRoot, false);
+              const server = await createAgentBackendServer(context, mount.name, token, { remotePath, endpointKey });
+              workspace = { instanceId, token, server, publisher: new AgentWorkspacePublisher(instanceId) };
+              backgroundAgentWorkspaces.set(key, workspace);
+            }
+            const workspaceUri = folderUri(folder, remotePath);
+            const localRoot = localPlaceholderPath(folder, remotePath);
+            await workspace.publisher.publish({
+              focused: false, background: true, execution: 'remote', workspaceUri,
+              mountName: mount.name, workspaceRoot: remotePath, localRoot, host: mount.host,
+              hostName: config.host_aliases?.[host.ip] ?? host.ip, user: host.user,
+              backendSocketPath: workspace.server.socketPath, backendToken: workspace.token, agentInterface: 'cli'
+            });
+            keep.add(key);
+            if (!await findWorkspaceId(localRoot)) {
+              await writeWorkspaceId(localRoot, workspaceIdFor({ instanceId: workspace.instanceId, workspaceUri, host: mount.host }), {
+                remoteRoot: remotePath, host: host.ip, port: host.port ?? 22, user: host.user, terminalOnly: false
+              });
+            }
+          } catch (error) {
+            if (!isMissingRemoteError(error)) logAsyncFailure('Agent 历史目录转发失败', error);
+          }
+        }
+      } catch (error) {
+        logAsyncFailure('Agent 账号转发失败', error);
+      }
+    }));
+    await removeBackgroundAgentWorkspaces(keep);
+  }).finally(() => { backgroundAgentRefresh = undefined; });
+  return backgroundAgentRefresh;
+}
+
 function startAgentWorkspacePublishing(context: vscode.ExtensionContext): void {
   if (agentWorkspaceHeartbeat) clearInterval(agentWorkspaceHeartbeat);
   const refresh = () => void (cliEnabled() ? publishAgentWorkspace(context) : publishMcpWorkspace(context)).catch((error) => {
@@ -5702,6 +5823,10 @@ function startAgentWorkspacePublishing(context: vscode.ExtensionContext): void {
     logAsyncFailure('刷新 Agent 转发状态失败', error));
   refresh();
   agentWorkspaceHeartbeat = setInterval(refresh, 10_000);
+  const refreshBackground = () => void refreshBackgroundAgentWorkspaces(context)
+    .catch(error => logAsyncFailure('自动启动 Agent 转发失败', error));
+  refreshBackground();
+  const backgroundTimer = setInterval(refreshBackground, 10_000);
   // 转发状态与聚焦窗口变化（本窗口或其他窗口启用/关闭/发布/聚焦切换）时刷新
   // 树视图，让“转发中/已启用”状态保持最新。
   const forwardingRefresh = () => {
@@ -5725,11 +5850,15 @@ function startAgentWorkspacePublishing(context: vscode.ExtensionContext): void {
       if (state.focused) forwardingRefresh();
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(refresh),
+    vscode.workspace.onDidChangeConfiguration(event => {
+      if (event.affectsConfiguration('safs.agentForwardingStart')) refreshBackground();
+    }),
     {
       dispose: () => {
         if (agentWorkspaceHeartbeat) clearInterval(agentWorkspaceHeartbeat);
         agentWorkspaceHeartbeat = undefined;
         clearInterval(forwardingTimer);
+        clearInterval(backgroundTimer);
       }
     },
     {
@@ -6369,6 +6498,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }`);
 
   setSshCredentialRetry(async (host, _error, attempt, retry) => {
+    if (backgroundAgentConnection.getStore()) return undefined;
     const key = hostPasswordKey(host);
     await context.secrets.delete(key);
     sessionPasswords.delete(key);
@@ -7068,6 +7198,9 @@ export async function deactivate(): Promise<void> {
   agentCommandTerminalCwd = undefined;
   agentTerminalDirectMode = false;
   const discoveryCleanup = agentWorkspacePublisher.stop();
+  backgroundAgentStopping = true;
+  await backgroundAgentRefresh?.catch(() => undefined);
+  await removeBackgroundAgentWorkspaces();
   await agentActivityStore?.flush();
   agentActivityStore?.dispose();
   if (agentWorkspaceHeartbeat) clearInterval(agentWorkspaceHeartbeat);

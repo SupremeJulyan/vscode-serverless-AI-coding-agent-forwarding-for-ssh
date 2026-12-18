@@ -39,6 +39,7 @@ export interface AgentWorkspaceRecord {
   processId: number;
   processPlatform?: NodeJS.Platform;
   focused: boolean;
+  background?: true;
   execution: 'remote';
   workspaceUri: string;
   mountName: string;

@@ -13,7 +13,8 @@ export class AgentBackendServer {
 
   constructor(
     private readonly token: string,
-    private readonly callbacks: AgentBackendCallbacks
+    private readonly callbacks: AgentBackendCallbacks,
+    private readonly runInWorkspace: <T>(task: () => T) => T = task => task()
   ) {}
 
   private async callOperation(name: string, input: Record<string, unknown>, agentName?: string) {
@@ -62,7 +63,7 @@ export class AgentBackendServer {
       try {
         this.callbacks.request?.(agentName);
         this.callbacks.audit?.({ toolName: name, input: input as Record<string, unknown>, agentName });
-        return await this.callOperation(name, input as Record<string, unknown>, agentName);
+        return await this.runInWorkspace(() => this.callOperation(name, input as Record<string, unknown>, agentName));
       } catch (error) {
         throw new IpcRequestError(error instanceof Error ? error.message : String(error));
       } finally {

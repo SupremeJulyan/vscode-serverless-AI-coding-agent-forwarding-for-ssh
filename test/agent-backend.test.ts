@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { AgentBackendServer, AgentBackendCallbacks } from '../src/agent/agent-backend';
 import { AgentIpcRouter, workspaceIdFor } from '../src/agent/agent-ipc-router';
 import { ipcPath, ipcRequest } from '../src/agent/agent-ipc';
@@ -40,4 +41,43 @@ test('CLI routes authenticated operations to the window IPC backend', async () =
       operation: 'remote_read', input: { path: 'file' }
     }));
   } finally { await router.stop(); await backend.stop(); }
+});
+
+test('CLI keeps concurrent requests for two directories on the same account scoped to their published roots', async () => {
+  const scope = new AsyncLocalStorage<string>();
+  const callbacks = {
+    read: async ({ path }: { path: string }) => {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      return { content: `${scope.getStore()}/${path}` };
+    }
+  } as AgentBackendCallbacks;
+  const targets = ['/home/demo', '/home/demo/history'].map(workspaceRoot => {
+    const token = randomUUID();
+    const backend = new AgentBackendServer(token, callbacks, task => scope.run(workspaceRoot, task));
+    const record: DiscoveredAgentWorkspace = {
+      version: 4, instanceId: randomUUID(), processId: process.pid, mountName: 'demo',
+      execution: 'remote', focused: false, background: true, agentInterface: 'cli',
+      workspaceUri: `safs://demo${workspaceRoot}`, workspaceRoot, host: 'demo',
+      backendSocketPath: backend.socketPath, backendToken: token, updatedAt: new Date().toISOString(),
+      updatedAtMs: Date.now(), discoveryFile: ''
+    };
+    return { backend, record };
+  });
+  const routerToken = randomUUID();
+  const router = new AgentIpcRouter(ipcPath('router-test-' + randomUUID()), routerToken,
+    { discover: () => targets.map(target => target.record) });
+  try {
+    await Promise.all(targets.map(target => target.backend.start()));
+    await router.start();
+    const result = await Promise.all(targets.map(({ record }) =>
+      ipcRequest(router.socketPath, routerToken, 'cli', {
+        name: 'remote_read', arguments: { workspaceId: workspaceIdFor(record), path: 'README.md' }
+      })));
+    assert.deepEqual(result, targets.map(({ record }) => ({
+      ok: true, result: { content: `${record.workspaceRoot}/README.md` }
+    })));
+  } finally {
+    await router.stop();
+    await Promise.all(targets.map(target => target.backend.stop()));
+  }
 });

@@ -127,8 +127,15 @@ export class AgentIpcRouter {
   ): Promise<any> {
     if (name === 'list_remote_workspaces') {
       const workspaces = this.workspaces();
+      const directoryKey = (workspace: DiscoveredAgentWorkspace) =>
+        JSON.stringify([workspace.mountName, workspace.workspaceRoot]);
+      const openDirectories = new Set(workspaces
+        .filter(workspace => !workspace.background && !workspace.terminalCommandOnly)
+        .map(directoryKey));
       return { ok: true, result: {
-        workspaces: workspaces.map((workspace) => this.selectableWorkspace(workspace))
+        workspaces: workspaces
+          .filter(workspace => !workspace.background || !openDirectories.has(directoryKey(workspace)))
+          .map((workspace) => this.selectableWorkspace(workspace))
       } };
     }
     const workspaceId = typeof input.workspaceId === 'string' ? input.workspaceId.trim() : '';

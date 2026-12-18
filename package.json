@@ -735,6 +735,14 @@
           "scope": "window",
           "markdownDescription": "启用 Agent 写入、编辑、删除前的自动快照及大文件本地备份。关闭后不再创建新备份，已有快照仍可比较和恢复。修改立即生效。"
         },
+        "safs.agentForwardingStart": {
+          "type": "string",
+          "enum": ["openRemoteDirectory", "extensionActivation"],
+          "enumDescriptions": ["打开远程目录时开启 Agent 转发。", "扩展激活时自动转发所有已配置账号的登录目录及历史目录。"],
+          "default": "openRemoteDirectory",
+          "scope": "application",
+          "description": "选择何时自动开启 Agent 转发。"
+        },
         "safs.agentBackendTimeoutMs": {
           "type": "number",
           "minimum": 0,

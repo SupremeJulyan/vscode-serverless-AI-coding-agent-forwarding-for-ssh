@@ -56,6 +56,8 @@ SAFS 让你在 VS Code 中浏览、编辑远程文件，使用远程终端，并
 
 安装 Node.js 后，请完全退出所有 VS Code 窗口并重新打开。运行 `safs --version` 检查安装，然后在 Agent 中输入 `/safs-cli`，按提示选择远程工作区。
 
+`safs.agentForwardingStart` 默认在打开远程目录时开启转发。选为 `extensionActivation` 后，SAFS 会在扩展激活时用已保存或当前会话中的 SSH 凭据连接各账号，并为登录目录及仍存在的历史目录分别提供转发。运行 `safs workspaces` 查看可用目录，使用对应的 `--id` 选择目标。
+
 在 **Agent 活动** 面板查看执行记录与当前目标。打开多个 SAFS 窗口时，请确认 Agent 选择了正确的工作区。需要恢复连接时，可使用 **重启 Agent 转发**。
 
 ## 文件传输与同步
