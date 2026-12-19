@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.0
+
+- Agent 转发支持扩展激活时为已保存账号的登录目录和历史目录提供 CLI 工作区；增强 CLI 参数、JSON 输入和 Windows 文件写入指引，并改进故障诊断与连接恢复。
+- 支持将远程 Explorer 文件拖入 Codex 对话，也可选择本机文件；状态栏显示活动文件传输并提供取消入口。
+- 修复多窗口切换时 Agent 工作区路由错配，以及发现记录更新受锁或 SSH 静默断连时的恢复问题。
+
 ## 2.2.8
 
 - 将 SAFS CLI 的创建命令拆分为 safs create_file 和 safs create_dir，递归创建父目录。

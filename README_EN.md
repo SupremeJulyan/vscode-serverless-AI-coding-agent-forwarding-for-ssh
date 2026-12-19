@@ -26,7 +26,7 @@ SAFS lets you browse and edit remote files, use remote terminals, and let AI Cod
 - **Remote terminals**: run commands in remote directories and open files from terminal paths.
 - **Agent forwarding**: let Agents such as Copilot, Codex, and Claude Code use SAFS CLI to read, search, and edit remote files, transfer files, and run commands.
 - **Agent activity**: view operation history and execution status, with type and status filters.
-- **File transfers**: upload and download files and directories with progress and cancellation.
+- **File transfers**: upload and download files and directories, with status-bar progress and cancellation.
 - **Two-way sync**: download a remote directory or upload a local directory and keep both copies synchronized.
 - **Remote Git**: view changes, diffs, history, and branches; stage, unstage, discard, commit, fetch, fast-forward pull, and push; initialize and clone repositories.
 - **Connection management**: manage multiple hosts and accounts, and reopen remote directories or terminals from history.
@@ -56,6 +56,10 @@ Opening a SAFS remote workspace or terminal automatically prepares Agent forward
 
 After installing Node.js, fully quit all VS Code windows and reopen VS Code. Run `safs --version` to check installation, then enter `/safs-cli` in your Agent and follow the instructions to select a remote workspace.
 
+Set `safs.agentForwardingStart` to `extensionActivation` to expose each saved account's home directory and available history directories when the extension activates. Run `safs workspaces` to list them and select a target with its `--id`.
+
+In a SAFS remote workspace, drag a remote Explorer file into the Codex attachment view or use its context action. You can also choose local files from the same view or run the local-file picker command. SAFS provides temporary local copies to Codex and removes them when the window closes.
+
 Use **Agent Activity** to inspect operations and the current target. When multiple SAFS windows are open, check that your Agent selects the intended workspace. Use **Restart Agent Forwarding** when recovery is needed.
 
 ## File transfers and sync
@@ -72,6 +76,8 @@ Right-click a file or directory in the Explorer:
 Synced directories appear in SAFS history. Use the entry's button to start or stop synchronization.
 
 After a transfer is interrupted or cancelled, its incomplete temporary file is removed; a later transfer starts from the beginning.
+
+The status bar shows active transfers and provides a cancellation action.
 
 ## Remote Git
 
