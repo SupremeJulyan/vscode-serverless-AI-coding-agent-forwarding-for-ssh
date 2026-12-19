@@ -63,7 +63,7 @@ import { readTextWithLineLookup } from './remote/remote-line-read';
 import { pageDirectory, searchResult } from './remote/remote-results';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { access, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, unlink, utimes } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import * as vscode from 'vscode';
@@ -92,7 +92,7 @@ import {
 import { AgentBackendServer, AgentToolError } from './agent/agent-backend';
 import { BackendLifecycle } from './agent/backend-lifecycle';
 import { findWorkspaceId, writeWorkspaceId } from './agent/workspace-id';
-import { AgentIpcRouter, workspaceIdFor } from './agent/agent-ipc-router';
+import { AgentIpcRouter, matchingCliRoute, workspaceIdFor } from './agent/agent-ipc-router';
 import { ipcPath } from './agent/agent-ipc';
 import { AgentMcpServer } from './mcp/agent-mcp';
 import { AgentHttpRouter, agentTaggedMcpUrl } from './mcp/agent-http-router';
@@ -5725,9 +5725,14 @@ async function publishAgentWorkspace(context: vscode.ExtensionContext): Promise<
   const localRoot = localPlaceholderPath(folder, editorWorkspacePath);
   const workspaceUri = folderUri(folder, workspacePath);
   await mkdir(localRoot, { recursive: true });
-  await writeWorkspaceId(localRoot, workspaceIdFor({
-    instanceId: agentInstanceId, workspaceUri, host: mount.host
-  }), {
+  const endpointId = folder.endpointKey ? createHash('sha256').update(folder.endpointKey).digest('hex') : undefined;
+  const route = {
+    instanceId: agentInstanceId, workspaceUri, host: mount.host, endpointId,
+    mountName: mount.name, workspaceRoot: workspacePath, localRoot
+  };
+  const owner = !terminalCommandOnly && forwardsOnActivation()
+    ? matchingCliRoute(route, discoverAgentWorkspaces(), true) : undefined;
+  await writeWorkspaceId(localRoot, workspaceIdFor(owner ?? route), {
     remoteRoot: workspacePath, host: resolveMount(config, mount).hostConfig.ip,
     port: resolveMount(config, mount).hostConfig.port ?? 22,
     user: resolveMount(config, mount).hostConfig.user, terminalOnly: terminalCommandOnly
@@ -5736,11 +5741,7 @@ async function publishAgentWorkspace(context: vscode.ExtensionContext): Promise<
   await agentWorkspacePublisher.publish({
     focused: vscode.window.state.focused,
     execution: 'remote',
-    workspaceUri: folderUri(folder, workspacePath),
-    mountName: mount.name,
-    workspaceRoot: workspacePath,
-    localRoot,
-    host: mount.host,
+    workspaceUri, endpointId, mountName: mount.name, workspaceRoot: workspacePath, localRoot, host: mount.host,
     hostName: config.host_aliases?.[resolveMount(config, mount).hostConfig.ip] ?? resolveMount(config, mount).hostConfig.ip,
     user: resolveMount(config, mount).hostConfig.user,
     backendSocketPath: backend.socketPath,
@@ -5793,12 +5794,15 @@ function refreshBackgroundAgentWorkspaces(context: vscode.ExtensionContext): Pro
       if (!host.user.trim()) return;
       try {
         const folder = await ensureFolder(mount);
+        const endpointKey = folder.endpointKey;
+        if (!endpointKey) return;
+        const endpointId = createHash('sha256').update(endpointKey).digest('hex');
         const session = await pool.get(mount.host);
         const directories = new Set([folder.defaultRemotePath ?? folder.remoteRoot, ...(history[mount.name] ?? [])]);
         for (const remotePath of directories) {
           if (backgroundAgentStopping || !forwardsOnActivation()) break;
           if (!path.posix.isAbsolute(remotePath)) continue;
-          const key = JSON.stringify([mount.name, folder.endpointKey, remotePath]);
+          const key = JSON.stringify([mount.name, endpointKey, remotePath]);
           try {
             let workspace = backgroundAgentWorkspaces.get(key);
             if (!workspace) {
@@ -5806,8 +5810,6 @@ function refreshBackgroundAgentWorkspaces(context: vscode.ExtensionContext): Pro
               if (resolved.stat.type !== 'directory') continue;
               const instanceId = randomBytes(12).toString('hex');
               const token = randomBytes(24).toString('hex');
-              const endpointKey = folder.endpointKey;
-              if (!endpointKey) continue;
               const localRoot = await ensureAgentCwdSubdirectory(
                 localRootForFolder(folder), folder.remoteRoot, remotePath
               );
@@ -5820,6 +5822,7 @@ function refreshBackgroundAgentWorkspaces(context: vscode.ExtensionContext): Pro
             const localRoot = localPlaceholderPath(folder, remotePath);
             await workspace.publisher.publish({
               focused: false, background: true, execution: 'remote', workspaceUri,
+              endpointId,
               mountName: mount.name, workspaceRoot: remotePath, localRoot, host: mount.host,
               hostName: config.host_aliases?.[host.ip] ?? host.ip, user: host.user,
               backendSocketPath: workspace.server.socketPath, backendToken: workspace.token, agentInterface: 'cli'

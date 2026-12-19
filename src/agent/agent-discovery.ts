@@ -40,6 +40,8 @@ export interface AgentWorkspaceRecord {
   processPlatform?: NodeJS.Platform;
   focused: boolean;
   background?: true;
+  /** Opaque SSH endpoint identity for pairing a CLI window with its background route. */
+  endpointId?: string;
   execution: 'remote';
   workspaceUri: string;
   mountName: string;

@@ -36,6 +36,21 @@ export function workspaceIdFor(workspace: Pick<
     .slice(0, 16);
 }
 
+type RouteIdentity = Pick<DiscoveredAgentWorkspace,
+  'endpointId' | 'mountName' | 'host' | 'workspaceUri' | 'workspaceRoot' | 'localRoot' | 'terminalCommandOnly'>;
+
+// A live background registration owns the directory ID. Only a unique window
+// for that exact endpoint and directory can provide its editor context.
+export function matchingCliRoute(target: RouteIdentity, records: DiscoveredAgentWorkspace[], background: boolean) {
+  if (!target.endpointId || target.terminalCommandOnly) return undefined;
+  const matches = records.filter(record =>
+    !!record.background === background && record.agentInterface === 'cli' && !record.terminalCommandOnly
+    && record.endpointId === target.endpointId && record.mountName === target.mountName
+    && record.host === target.host && record.workspaceRoot === target.workspaceRoot
+    && record.workspaceUri === target.workspaceUri && record.localRoot === target.localRoot);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 export interface AgentIpcRouterOptions {
   discover?: () => DiscoveredAgentWorkspace[];
   log?: (message: string) => void;
@@ -76,7 +91,10 @@ export class AgentIpcRouter {
   private workspace(workspaceId: string): DiscoveredAgentWorkspace | undefined {
     // workspaceId is the exact route key. Never fall back to focus,
     // host, mount, or remote path after an operation has named its target.
-    return this.workspaces().find((workspace) => workspaceIdFor(workspace) === workspaceId);
+    const records = this.workspaces();
+    const exact = records.find(record => workspaceIdFor(record) === workspaceId);
+    if (!exact?.background) return exact;
+    return matchingCliRoute(exact, records, false) ?? exact;
   }
 
   private publicWorkspace(workspace: DiscoveredAgentWorkspace): Record<string, unknown> {
@@ -127,15 +145,14 @@ export class AgentIpcRouter {
   ): Promise<any> {
     if (name === 'list_remote_workspaces') {
       const workspaces = this.workspaces();
-      const directoryKey = (workspace: DiscoveredAgentWorkspace) =>
-        JSON.stringify([workspace.mountName, workspace.workspaceRoot]);
-      const openDirectories = new Set(workspaces
-        .filter(workspace => !workspace.background && !workspace.terminalCommandOnly)
-        .map(directoryKey));
       return { ok: true, result: {
         workspaces: workspaces
-          .filter(workspace => !workspace.background || !openDirectories.has(directoryKey(workspace)))
-          .map((workspace) => this.selectableWorkspace(workspace))
+          .filter(record => {
+            if (record.background || record.agentInterface !== 'cli') return true;
+            const owner = matchingCliRoute(record, workspaces, true);
+            return !owner || matchingCliRoute(owner, workspaces, false) !== record;
+          })
+          .map(workspace => this.selectableWorkspace(workspace))
       } };
     }
     const workspaceId = typeof input.workspaceId === 'string' ? input.workspaceId.trim() : '';
