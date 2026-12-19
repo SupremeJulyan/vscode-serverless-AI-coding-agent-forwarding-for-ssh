@@ -97,3 +97,8 @@ test('backs off terminal reconnects with a bounded delay', () => {
   assert.equal(terminalReconnectDelayMs(3), 4_000);
   assert.equal(terminalReconnectDelayMs(4), 4_000);
 });
+
+test('silent SSH channel loss is transient, an ordinary exit is not', () => {
+  assert.equal(isTransientTerminalConnectionFailure('', true), true);
+  assert.equal(isTransientTerminalConnectionFailure('', false), false);
+});

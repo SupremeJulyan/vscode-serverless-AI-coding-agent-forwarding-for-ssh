@@ -145,6 +145,26 @@ export function discoverAgentWorkspaces(
   return records;
 }
 
+export class AgentDiscoveryError extends Error {
+  constructor(cause: unknown) {
+    super('无法更新本地 Agent 工作区记录：' + (cause instanceof Error ? cause.message : String(cause)), { cause });
+  }
+}
+
+// Windows readers and virus scanners can briefly hold the destination open.
+export async function replaceDiscoveryRecord(source: string, target: string, replace = rename): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await replace(source, target);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (attempt >= 5 || !['EPERM', 'EACCES', 'EBUSY'].includes(code ?? '')) throw error;
+      await new Promise(resolve => setTimeout(resolve, 20 * 2 ** attempt));
+    }
+  }
+}
+
 export class AgentWorkspacePublisher {
   private readonly filePath: string;
   private stopped = false;
@@ -175,11 +195,11 @@ export class AgentWorkspacePublisher {
         await writeFile(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, {
           encoding: 'utf8', mode: 0o600
         });
-        await rename(temporaryPath, this.filePath);
+        await replaceDiscoveryRecord(temporaryPath, this.filePath);
       } finally {
         await rm(temporaryPath, { force: true });
       }
-    });
+    }).catch(error => { throw new AgentDiscoveryError(error); });
     this.pending = next.catch(() => {});
     return next;
   }

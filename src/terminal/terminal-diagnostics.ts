@@ -13,7 +13,11 @@ const sshConnectionDropPatterns = [
 ];
 
 /** Errors that are safe to retry because authentication has not permanently failed. */
-export function isTransientTerminalConnectionFailure(value: string): boolean {
+export function isTransientTerminalConnectionFailure(
+  value: string, shellClosedWithoutStatus = false
+): boolean {
+  // ssh2 may emit only close when the TCP connection disappears.
+  if (shellClosedWithoutStatus) return true;
   return sshConnectionDropPatterns.some((pattern) => pattern.test(value));
 }
 

@@ -99,7 +99,7 @@ import { AgentHttpRouter, agentTaggedMcpUrl } from './mcp/agent-http-router';
 import { addRecordedMcpAgentName, agentMcpModeEnabled, normalizeAgentInterface, recordedMcpAgentNames, shouldCopyMcpUninstallPrompt } from './mcp/agent-interface';
 import { AgentActivityStore } from './agent/agent-activity';
 import { AgentActivityViewProvider, AgentTerminalTargetState, agentActivityViewId } from './agent/agent-activity-view';
-import { AgentWorkspacePublisher, discoverAgentWorkspaces } from './agent/agent-discovery';
+import { AgentDiscoveryError, AgentWorkspacePublisher, discoverAgentWorkspaces } from './agent/agent-discovery';
 import { RemoteWorkspacesViewProvider, remoteWorkspacesViewId } from './agent/remote-workspaces-view';
 import {
   ensureAgentCwdPlaceholder, ensureAgentCwdSubdirectory, legacyAgentCwdPath,
@@ -2837,7 +2837,7 @@ async function suggestReopeningClosedTerminal(terminal: vscode.Terminal): Promis
     );
     autoReconnectFails.set(key, fails);
     const transientFailure = isTransientTerminalConnectionFailure(
-      `${reopen.connectionError ?? ''}\n${diagnosticText}`
+      failureText, status?.code === undefined && reopen.pty?.cleanExit === false && !reopen.connectionError
     );
     const maxAttempts = transientFailure
       ? maxTransientTerminalAutoReconnectAttempts
@@ -6297,6 +6297,10 @@ async function guard(action: () => Promise<unknown>): Promise<void> {
     const message = error instanceof Error ? error.message : String(error);
     if (isUiCancellation(error)) return;
     logAsyncFailure('命令失败', error);
+    if (error instanceof AgentDiscoveryError) {
+      void notificationWindow.showErrorMessage('SAFS：' + message);
+      return;
+    }
     if (error instanceof ConfigActionRequiredError) {
       handleNotification(notificationWindow.showErrorMessage(
         error.actions.includes(addHostAccountAction)

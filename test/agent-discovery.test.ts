@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { mkdir, mkdtemp, readFile, writeFile, utimes, rm } from 'node:fs/promises';
 import * as os from 'node:os';
 import {
-  AgentWorkspacePublisher, agentDiscoveryDirectory, discoverAgentWorkspaces, cleanupAgentWorkspaceRecords
+  replaceDiscoveryRecord, AgentWorkspacePublisher, agentDiscoveryDirectory, discoverAgentWorkspaces, cleanupAgentWorkspaceRecords
 } from '../src/agent/agent-discovery';
 
 test('discovery records use agent_discovery rather than remote workspace placeholders', () => {
@@ -177,4 +177,17 @@ test('foreign platform IPC records are excluded from local discovery', async () 
     backendSocketPath: '/tmp/safs-backend.sock', backendToken: 'secret', updatedAt: new Date().toISOString()
   }));
   assert.equal(discoverAgentWorkspaces([directory]).length, 0);
+});
+
+test('discovery retries a locked destination but propagates unrelated failures', async () => {
+  let attempts = 0;
+  await replaceDiscoveryRecord('tmp', 'dest', async () => {
+    if (++attempts < 3) throw Object.assign(new Error('locked'), { code: 'EPERM' });
+  });
+  assert.equal(attempts, 3);
+  await assert.rejects(replaceDiscoveryRecord('tmp', 'dest', async () => {
+    attempts++;
+    throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+  }), /missing/);
+  assert.equal(attempts, 4);
 });
