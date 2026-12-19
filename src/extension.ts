@@ -99,6 +99,7 @@ import { AgentHttpRouter, agentTaggedMcpUrl } from './mcp/agent-http-router';
 import { addRecordedMcpAgentName, agentMcpModeEnabled, normalizeAgentInterface, recordedMcpAgentNames, shouldCopyMcpUninstallPrompt } from './mcp/agent-interface';
 import { AgentActivityStore } from './agent/agent-activity';
 import { AgentActivityViewProvider, AgentTerminalTargetState, agentActivityViewId } from './agent/agent-activity-view';
+import { AccountDiscoveryTasks } from './agent/account-discovery-tasks';
 import { AgentDiscoveryError, AgentWorkspacePublisher, discoverAgentWorkspaces } from './agent/agent-discovery';
 import { RemoteWorkspacesViewProvider, remoteWorkspacesViewId } from './agent/remote-workspaces-view';
 import {
@@ -226,11 +227,14 @@ const backgroundAgentScope = new AsyncLocalStorage<{
   mountName: string; remotePath: string; endpointKey: string;
 }>();
 const backgroundAgentConnection = new AsyncLocalStorage<boolean>();
+const accountDiscoveryTasks = new AccountDiscoveryTasks();
 const backgroundAgentWorkspaces = new Map<string, {
+  account: string;
+  remotePath: string;
+  home: boolean;
+  renew: () => Promise<void>;
   publisher: AgentWorkspacePublisher;
   server: AgentBackendServer;
-  instanceId: string;
-  token: string;
 }>();
 const codexAttachmentDirectories = new Set<string>();
 let backgroundAgentRefresh: Promise<void> | undefined;
@@ -574,11 +578,15 @@ async function removeLegacyCliInstructions(localRoot: string): Promise<void> {
   await updateCliInstructions(path.dirname(nativeRoot));
 }
 
+function sshEndpointKey(host: HostConfig): string {
+  return JSON.stringify([host.ip.toLowerCase(), host.port ?? 22, host.user, host.auth ?? '', host.private_key_path ?? '']);
+}
+
 async function ensureFolder(mount: MountConfig): Promise<RemoteFolder> {
   const config = await readConfig();
   const resolved = resolveMount(config, mount);
   const host = resolved.hostConfig;
-  const endpointKey = JSON.stringify([host.ip.toLowerCase(), host.port ?? 22, host.user, host.auth ?? '', host.private_key_path ?? '']);
+  const endpointKey = sshEndpointKey(host);
   const existing = registry.get(mount.name);
   if (existing && existing.endpointKey === endpointKey) {
     bridgeOutput?.trace(`[SFTP] 复用挂载 ${mount.name}，remoteRoot=${existing.remoteRoot}`);
@@ -5776,72 +5784,103 @@ async function removeBackgroundAgentWorkspaces(keep = new Set<string>()): Promis
   }));
 }
 
+async function discoverBackgroundDirectories(
+  context: vscode.ExtensionContext, mount: MountConfig, host: HostConfig, hostName: string,
+  account: string, history: Set<string>, current: () => boolean
+): Promise<void> {
+  const active = () => current() && !backgroundAgentStopping && forwardsOnActivation();
+  const folder = await ensureFolder(mount);
+  const endpointKey = folder.endpointKey;
+  if (!active() || !endpointKey || endpointKey !== sshEndpointKey(host)) return;
+  const endpointId = createHash('sha256').update(endpointKey).digest('hex');
+  const home = folder.defaultRemotePath ?? folder.remoteRoot;
+  for (const remotePath of new Set([home, ...history])) {
+    if (!active()) return;
+    const key = JSON.stringify([account, remotePath]);
+    if (backgroundAgentWorkspaces.has(key) || !path.posix.isAbsolute(remotePath)) continue;
+    try {
+      const session = await pool.get(mount.host);
+      const resolved = await session.statResolved(remotePath);
+      if (!active() || resolved.stat.type !== 'directory') continue;
+      const instanceId = randomBytes(12).toString('hex');
+      const token = randomBytes(24).toString('hex');
+      const directory = await ensureAgentCwdSubdirectory(
+        localRootForFolder(folder), folder.remoteRoot, remotePath
+      );
+      await writePlaceholderGuidance(directory, false);
+      if (!active()) return;
+      const server = await createAgentBackendServer(context, mount.name, token, { remotePath, endpointKey });
+      if (!active()) { await server.stop(); return; }
+      const publisher = new AgentWorkspacePublisher(instanceId);
+      const workspaceUri = folderUri(folder, remotePath);
+      const localRoot = localPlaceholderPath(folder, remotePath);
+      const renew = () => publisher.publish({
+        focused: false, background: true, execution: 'remote', workspaceUri, endpointId,
+        mountName: mount.name, workspaceRoot: remotePath, localRoot, host: mount.host,
+        hostName, user: host.user, backendSocketPath: server.socketPath,
+        backendToken: token, agentInterface: 'cli'
+      });
+      backgroundAgentWorkspaces.set(key, { account, remotePath, home: remotePath === home, renew, publisher, server });
+      await renew();
+      if (active() && !await findWorkspaceId(localRoot)) {
+        await writeWorkspaceId(localRoot, workspaceIdFor({ instanceId, workspaceUri, host: mount.host }), {
+          remoteRoot: remotePath, host: host.ip, port: host.port ?? 22, user: host.user, terminalOnly: false
+        });
+      }
+    } catch (error) {
+      if (active() && !isMissingRemoteError(error)) logAsyncFailure('Agent 历史目录转发失败', error);
+    }
+  }
+}
+
+async function renewBackgroundWorkspaces(): Promise<void> {
+  await Promise.all([...backgroundAgentWorkspaces.values()].map(workspace =>
+    workspace.renew().catch(error => logAsyncFailure('更新 Agent 工作区记录失败', error))
+  ));
+}
+
 function refreshBackgroundAgentWorkspaces(context: vscode.ExtensionContext): Promise<void> {
   if (backgroundAgentRefresh) return backgroundAgentRefresh;
   backgroundAgentRefresh = backgroundAgentConnection.run(true, async () => {
     if (backgroundAgentStopping || !forwardsOnActivation()) {
+      accountDiscoveryTasks.retain(new Set());
       await removeBackgroundAgentWorkspaces();
       return;
     }
     startAgentIpcRouterLeadership(context);
     const router = await ensureAgentIpcRouter(context);
     if (!router.leader) return;
-    const config = await readConfig();
+    const config = await readConfig().catch(async error => {
+      // An incomplete config save must not expire previously published routes.
+      // Operations still validate the current configuration in mountAndFolder.
+      await renewBackgroundWorkspaces();
+      throw error;
+    });
     const history = await getDirectoryHistory(context);
-    const keep = new Set<string>();
-    await Promise.all(config.mounts.map(async (mount) => {
+    if (backgroundAgentStopping || !forwardsOnActivation()) return;
+    const accounts = new Map<string, Set<string>>();
+    const scans = new Set<string>();
+    for (const mount of config.mounts) {
       const host = resolveMount(config, mount).hostConfig;
-      if (!host.user.trim()) return;
-      try {
-        const folder = await ensureFolder(mount);
-        const endpointKey = folder.endpointKey;
-        if (!endpointKey) return;
-        const endpointId = createHash('sha256').update(endpointKey).digest('hex');
-        const session = await pool.get(mount.host);
-        const directories = new Set([folder.defaultRemotePath ?? folder.remoteRoot, ...(history[mount.name] ?? [])]);
-        for (const remotePath of directories) {
-          if (backgroundAgentStopping || !forwardsOnActivation()) break;
-          if (!path.posix.isAbsolute(remotePath)) continue;
-          const key = JSON.stringify([mount.name, endpointKey, remotePath]);
-          try {
-            let workspace = backgroundAgentWorkspaces.get(key);
-            if (!workspace) {
-              const resolved = await session.statResolved(remotePath);
-              if (resolved.stat.type !== 'directory') continue;
-              const instanceId = randomBytes(12).toString('hex');
-              const token = randomBytes(24).toString('hex');
-              const localRoot = await ensureAgentCwdSubdirectory(
-                localRootForFolder(folder), folder.remoteRoot, remotePath
-              );
-              await writePlaceholderGuidance(localRoot, false);
-              const server = await createAgentBackendServer(context, mount.name, token, { remotePath, endpointKey });
-              workspace = { instanceId, token, server, publisher: new AgentWorkspacePublisher(instanceId) };
-              backgroundAgentWorkspaces.set(key, workspace);
-            }
-            const workspaceUri = folderUri(folder, remotePath);
-            const localRoot = localPlaceholderPath(folder, remotePath);
-            await workspace.publisher.publish({
-              focused: false, background: true, execution: 'remote', workspaceUri,
-              endpointId,
-              mountName: mount.name, workspaceRoot: remotePath, localRoot, host: mount.host,
-              hostName: config.host_aliases?.[host.ip] ?? host.ip, user: host.user,
-              backendSocketPath: workspace.server.socketPath, backendToken: workspace.token, agentInterface: 'cli'
-            });
-            keep.add(key);
-            if (!await findWorkspaceId(localRoot)) {
-              await writeWorkspaceId(localRoot, workspaceIdFor({ instanceId: workspace.instanceId, workspaceUri, host: mount.host }), {
-                remoteRoot: remotePath, host: host.ip, port: host.port ?? 22, user: host.user, terminalOnly: false
-              });
-            }
-          } catch (error) {
-            if (!isMissingRemoteError(error)) logAsyncFailure('Agent 历史目录转发失败', error);
-          }
-        }
-      } catch (error) {
-        logAsyncFailure('Agent 账号转发失败', error);
-      }
-    }));
+      if (!host.user.trim()) continue;
+      const hostName = config.host_aliases?.[host.ip] ?? host.ip;
+      const account = JSON.stringify([mount.name, sshEndpointKey(host), hostName]);
+      const paths = new Set(history[mount.name] ?? []);
+      accounts.set(account, paths);
+      const scan = JSON.stringify([account, [...paths].sort()]);
+      scans.add(scan);
+      accountDiscoveryTasks.start(scan, current =>
+        discoverBackgroundDirectories(context, mount, host, hostName, account, paths, current),
+        error => logAsyncFailure('Agent 账号转发失败', error));
+    }
+    accountDiscoveryTasks.retain(scans);
+    const keep = new Set<string>();
+    for (const [key, workspace] of backgroundAgentWorkspaces) {
+      const paths = accounts.get(workspace.account);
+      if (paths && (workspace.home || paths.has(workspace.remotePath))) keep.add(key);
+    }
     await removeBackgroundAgentWorkspaces(keep);
+    await renewBackgroundWorkspaces();
   }).finally(() => { backgroundAgentRefresh = undefined; });
   return backgroundAgentRefresh;
 }
@@ -7235,6 +7274,7 @@ export async function deactivate(): Promise<void> {
   agentTerminalDirectMode = false;
   const discoveryCleanup = agentWorkspacePublisher.stop();
   backgroundAgentStopping = true;
+  accountDiscoveryTasks.retain(new Set());
   await backgroundAgentRefresh?.catch(() => undefined);
   await removeBackgroundAgentWorkspaces();
   await agentActivityStore?.flush();

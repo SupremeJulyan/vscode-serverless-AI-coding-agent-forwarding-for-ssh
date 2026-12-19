@@ -52,8 +52,9 @@ export class RemoteWorkspacesViewProvider implements vscode.TreeDataProvider<Rem
   private refreshIfWorkspacesChanged(): void {
     const workspaces = discoverAgentWorkspaces();
     const signature = workspaceListSignature(workspaces);
-    if (signature === this.workspaceSignature) return;
+    // A heartbeat changes the expiry deadline even when no labels changed.
     this.workspaces = workspaces;
+    if (signature === this.workspaceSignature) return;
     this.workspaceSignature = signature;
     const activeIds = new Set(workspaces.map(record => record.instanceId));
     for (const id of this.pendingCloses.keys()) {
