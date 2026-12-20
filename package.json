@@ -69,14 +69,6 @@
   "contributes": {
     "commands": [
       {
-        "command": "safs.pickLocalFilesForCodex",
-        "title": "SAFS：从本机选择文件并添加到 Codex"
-      },
-      {
-        "command": "safs.attachFileToCodex",
-        "title": "SAFS：添加文件到 Codex 对话"
-      },
-      {
         "command": "safs.closeRemoteWorkspace",
         "title": "关闭远程工作区窗口",
         "icon": "$(close)"
@@ -343,13 +335,6 @@
       ]
     },
     "views": {
-      "explorer": [
-        {
-          "id": "safs.codexFileDrop",
-          "name": "添加文件到 Codex",
-          "when": "safs.hasRemoteWorkspace"
-        }
-      ],
       "safs": [
         {
           "id": "safs.mounts",
@@ -388,14 +373,6 @@
     ],
     "menus": {
       "commandPalette": [
-        {
-          "command": "safs.pickLocalFilesForCodex",
-          "when": "safs.hasRemoteWorkspace"
-        },
-        {
-          "command": "safs.attachFileToCodex",
-          "when": "false"
-        },
         {
           "command": "safs.closeRemoteWorkspace",
           "when": "false"
@@ -538,11 +515,6 @@
         }
       ],
       "explorer/context": [
-        {
-          "command": "safs.attachFileToCodex",
-          "when": "resourceScheme == safs && !explorerResourceIsFolder",
-          "group": "safs@6"
-        },
         {
           "command": "safs.openFolder",
           "when": "resourceScheme == safs",
@@ -729,6 +701,17 @@
     "configuration": {
       "title": "SAFS",
       "properties": {
+        "safs.workspaceMode": {
+          "type": "string",
+          "scope": "window",
+          "enum": ["mixed", "virtual"],
+          "enumDescriptions": [
+            "混合兼容模式：打开远程路径，添加隐藏的本机 Agent 占位目录，兼容部分不支持虚拟工作区的扩展。",
+            "虚拟工作区：仅打开远程目录。"
+          ],
+          "default": "mixed",
+          "markdownDescription": "下次通过 SAFS 打开或切换远程目录时生效。混合模式不下载项目，直接读取本地磁盘的工具仍需使用 SAFS 转发或同步到本地。"
+        },
         "safs.hostKeyChangedAction": {
           "type": "string",
           "enum": [

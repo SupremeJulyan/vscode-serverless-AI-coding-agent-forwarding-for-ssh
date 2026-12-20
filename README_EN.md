@@ -58,7 +58,7 @@ After installing Node.js, fully quit all VS Code windows and reopen VS Code. Run
 
 Set `safs.agentForwardingStart` to `extensionActivation` to expose each saved account's home directory and available history directories when the extension activates. Run `safs workspaces` to list them and select a target with its `--id`.
 
-In a SAFS remote workspace, drag a remote Explorer file into the Codex attachment view or use its context action. You can also choose local files from the same view or run the local-file picker command. SAFS provides temporary local copies to Codex and removes them when the window closes.
+Use your Agent extension’s attachment button to select local files. In the default mixed mode, VS Code’s **File → Open Folder** browses local folders. Use SAFS to open a remote directory.
 
 Use **Agent Activity** to inspect operations and the current target. When multiple SAFS windows are open, check that your Agent selects the intended workspace. Use **Restart Agent Forwarding** when recovery is needed.
 
@@ -77,7 +77,7 @@ Synced directories appear in SAFS history. Use the entry's button to start or st
 
 After a transfer is interrupted or cancelled, its incomplete temporary file is removed; a later transfer starts from the beginning.
 
-The status bar shows active transfers and provides a cancellation action.
+Click an upload or download in the status bar to show its details. Click again to hide them while the transfer continues. To stop the transfer, select **Cancel** in the notification.
 
 ## Remote Git
 
@@ -88,6 +88,15 @@ View repository status, diffs, history, and branches; stage, unstage, or discard
 Saving a file or returning focus to the window refreshes known repositories. Use manual refresh to discover repositories or update full status. Remote Git does not require local sync or Agent forwarding.
 
 ## Settings
+
+### Workspace mode
+
+Search for `safs.workspaceMode` in VS Code user settings. The change applies the next time you open or switch a remote directory through SAFS. Existing windows retain their mode.
+
+- `mixed` (default) displays the remote directory in Explorer and uses the actual remote path in each `safs:` URI. A hidden local Agent placeholder is the first workspace folder. Some extensions that disable themselves in virtual workspaces can then start. Extensions that use the default file picker can usually open a native dialog, which may start in the placeholder.
+- `virtual` opens only the remote directory.
+
+SAFS hides its local placeholder using folder settings. If the placeholder already has a `.vscode/settings.json`, SAFS leaves it intact and the folder may remain visible. Extensions can still see both roots. Extensions that inspect only the first folder see the local placeholder. Use SAFS forwarding for remote access or sync locally for indexing, builds, and tools that require files on disk.
 
 Search for `SAFS` in VS Code Settings to configure terminal directory following, automatic terminal reconnection, operation timeouts, remote file checking intervals, and handling of host keys and high-risk commands.
 

@@ -17,6 +17,8 @@ export interface RemoteFolder {
   remoteRoot: string;
   /** Initial directory, independent of the browsable mount root. */
   defaultRemotePath?: string;
+  /** Verified POSIX root exposed by a managed mixed workspace. */
+  mixedRoot?: string;
   /** SAFS-only URI root whose basename is the host-account display name. */
   displayRoot?: string;
   displayRemoteRoot?: string;
@@ -60,7 +62,8 @@ function placeholderMappings(folder: RemoteFolder): Array<{ workspaceRoot: strin
 }
 
 function additionalMappings(folder: RemoteFolder): Array<{ workspaceRoot: string; remoteRoot: string }> {
-  return [...(folder.displayRoot && folder.displayRemoteRoot
+  return [...(folder.mixedRoot ? [{ workspaceRoot: folder.mixedRoot, remoteRoot: folder.mixedRoot }] : []),
+    ...(folder.displayRoot && folder.displayRemoteRoot
     ? [{ workspaceRoot: folder.displayRoot, remoteRoot: folder.displayRemoteRoot }]
     : []), ...placeholderMappings(folder), ...(folder.legacyMappings ?? [])];
 }
@@ -94,6 +97,7 @@ export function remotePathForUri(folder: RemoteFolder, uriPath: string): string 
 
 export function workspacePathForRemote(folder: RemoteFolder, remotePath: string): string {
   if (!isRemotePathInsideRoot(folder.remoteRoot, remotePath)) return remotePath;
+  if (folder.mixedRoot && isRemotePathInsideRoot(folder.mixedRoot, remotePath)) return remotePath;
   const mapped = additionalMappings(folder).filter(item => isRemotePathInsideRoot(item.remoteRoot, remotePath))
     .sort((a, b) => b.remoteRoot.length - a.remoteRoot.length)[0];
   if (mapped) return path.posix.join(mapped.workspaceRoot, path.posix.relative(mapped.remoteRoot, remotePath));

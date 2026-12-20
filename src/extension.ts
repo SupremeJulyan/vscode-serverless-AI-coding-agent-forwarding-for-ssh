@@ -3,8 +3,8 @@ import { captureMutationBackup } from './remote/mutation-backup';
 import { exceedsDeleteSnapshotLimit } from './remote/delete-snapshot-size';
 import { notificationWindow } from './ui/notification-window';
 import { withTransferProgress } from './ui/transfer-progress';
-import { registerCodexFileDrop } from './ui/codex-file-drop';
 import { refreshWorkspaceUri } from './remote/refresh-workspace-uri';
+import { isManagedWorkspace, prepareMixedWorkspace, recoverMixedMount } from './remote/mixed-workspace';
 import { collectMountAliases, resolveMountAlias } from './config/mount-aliases';
 import { renameDirectoryHistory, renameEnabledMounts, renameMountEntries } from './config/rename-mount-state';
 import { normalizeHostNames } from './config/normalize-host-names';
@@ -236,7 +236,6 @@ const backgroundAgentWorkspaces = new Map<string, {
   publisher: AgentWorkspacePublisher;
   server: AgentBackendServer;
 }>();
-const codexAttachmentDirectories = new Set<string>();
 let backgroundAgentRefresh: Promise<void> | undefined;
 let backgroundAgentStopping = false;
 let agentWorkspaceHeartbeat: NodeJS.Timeout | undefined;
@@ -641,14 +640,26 @@ async function ensureFolder(mount: MountConfig): Promise<RemoteFolder> {
   return folder;
 }
 
-function folderUri(folder: RemoteFolder, remotePath = folder.defaultRemotePath ?? folder.remoteRoot): string {
+function labeledUri(folder: RemoteFolder, uriPath: string): string {
   const host = lastReadConfig?.hosts.find(candidate => candidate.name === folder.hostName);
   const label = host ? remoteWorkspaceDisplayName(host, lastReadConfig?.host_aliases) : undefined;
+  return remoteUri(folder.mountName, uriPath, label);
+}
+
+// IPC identity must be independent of the editor layout of the publishing window.
+function agentRouteUri(folder: RemoteFolder, remotePath: string): string {
+  return labeledUri(folder, placeholderPathForRemote(folder, remotePath));
+}
+
+function folderUri(folder: RemoteFolder, remotePath = folder.defaultRemotePath ?? folder.remoteRoot): string {
+  if (folder.mixedRoot && isRemotePathInsideRoot(folder.mixedRoot, remotePath)) {
+    return labeledUri(folder, remotePath);
+  }
   const uriPath = folder.displayRoot && folder.displayRemoteRoot
     && isRemotePathInsideRoot(folder.displayRemoteRoot, remotePath)
     ? path.posix.join(folder.displayRoot, path.posix.relative(folder.displayRemoteRoot, remotePath))
     : workspacePathForRemote(folder, remotePath);
-  return remoteUri(folder.mountName, uriPath, label);
+  return labeledUri(folder, uriPath);
 }
 
 function remoteWorkspaceDisplayName(
@@ -682,6 +693,23 @@ function setRemoteWorkspaceDisplayRoot(folder: RemoteFolder, remoteRoot: string)
   folder.displayRoot = placeholderRoot;
 }
 
+async function openRemoteWorkspace(
+  folder: RemoteFolder, remotePath: string, options?: boolean | { forceReuseWindow: true },
+  mixed = settings().get<string>('workspaceMode', 'mixed') === 'mixed'
+): Promise<void> {
+  let target: vscode.Uri;
+  if (mixed) {
+    const localRoot = await ensureAgentCwdSubdirectory(localRootForFolder(folder), folder.remoteRoot, remotePath);
+    const remoteUri = vscode.Uri.parse(labeledUri(folder, remotePath)).toString();
+    const file = await prepareMixedWorkspace({
+      storage: vscodeContext.globalStorageUri.fsPath, localRoot, remoteUri, remotePath, mount: folder.mountName
+    });
+    target = vscode.Uri.file(file);
+  } else target = vscode.Uri.parse(agentRouteUri(folder, remotePath));
+  bridgeOutput?.info(`[工作区] 打开 ${target.toString()}`);
+  await vscode.commands.executeCommand('vscode.openFolder', target, options);
+}
+
 async function restoreRemoteWorkspaceDisplayRoot(folder: RemoteFolder): Promise<void> {
   const candidate = (vscode.workspace.workspaceFolders ?? []).find(workspace => {
     if (workspace.uri.scheme !== remoteFileSystemScheme) return false;
@@ -694,7 +722,9 @@ async function restoreRemoteWorkspaceDisplayRoot(folder: RemoteFolder): Promise<
   // constructing the new endpoint's workspace URI.
   if (candidate && host) {
     const placeholderParent = path.join(os.homedir(), '.safs', 'remote_workspace');
-    const localPath = vscode.Uri.from({ scheme: 'file', path: candidate.uri.path }).fsPath;
+    const mixed = managedMixedRoots();
+    if (mixed && folder.mixedRoot === candidate.uri.path) return;
+    const localPath = mixed?.local ?? vscode.Uri.from({ scheme: 'file', path: candidate.uri.path }).fsPath;
     const relative = path.relative(placeholderParent, localPath);
     if (relative && !relative.startsWith('..') && !path.isAbsolute(relative)) {
       const name = relative.split(path.sep)[0];
@@ -706,6 +736,14 @@ async function restoreRemoteWorkspaceDisplayRoot(folder: RemoteFolder): Promise<
           && typeof record.remoteRoot === 'string' && path.posix.isAbsolute(record.remoteRoot)
           && name === agentCwdDirectoryName(record.host, record.port, record.user, record.remoteRoot)) {
           const workspaceRoot = vscode.Uri.file(localRoot).path;
+          if (mixed && record.remoteRoot === candidate.uri.path) {
+            if (record.port !== (host.port ?? 22)) {
+              await ensureAgentCwdSubdirectory(localRootForFolder(folder), folder.remoteRoot, record.remoteRoot);
+            }
+            folder.mixedRoot = record.remoteRoot;
+            setRemoteWorkspaceDisplayRoot(folder, record.remoteRoot);
+            return;
+          }
           folder.legacyMappings = [...(folder.legacyMappings ?? []).filter(item => item.workspaceRoot !== workspaceRoot),
             { workspaceRoot, remoteRoot: record.remoteRoot }];
         }
@@ -868,9 +906,7 @@ async function openDirectoryItem(requested: MountConfig): Promise<void> {
     progress.report({ message: '正在验证远程目录…' });
     return credentialCancellation.run(token, () => untilCancelled(token, () => ensureFolder(requested)));
   }), async (folder, remoteDirectory, newWindow) => {
-    const uri = folderUri(folder, remoteDirectory);
-    agentTrace('Open', `创建新窗口，workspace=${uri}`);
-    await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.parse(uri), newWindow);
+    await openRemoteWorkspace(folder, remoteDirectory, newWindow);
   });
 }
 
@@ -962,12 +998,7 @@ async function navigateRemoteDirectory(action: '打开' | '切换', selectedUri?
       agentTrace('Open', action === '打开' ? `创建新窗口打开远程目录：${resolved}`
         : `切换远程目录：${previousPath ?? '<local>'} -> ${resolved}`);
     },
-    ({ folder, resolved }, newWindow) => {
-      const uri = vscode.Uri.parse(folderUri(folder, resolved));
-      return newWindow
-        ? vscode.commands.executeCommand('vscode.openFolder', uri, true)
-        : vscode.commands.executeCommand('vscode.openFolder', uri);
-    }
+    ({ folder, resolved }, newWindow) => openRemoteWorkspace(folder, resolved, newWindow)
   );
 }
 
@@ -1101,10 +1132,7 @@ async function cloneGitRepository(): Promise<void> {
   await ensureAgentCwdSubdirectory(localRoot, folder.remoteRoot, remoteRepository);
   await writeLastRemoteDirectory(localRoot, folder.remoteRoot, remoteRepository);
   setRemoteWorkspaceDisplayRoot(folder, remoteRepository);
-  await vscode.commands.executeCommand(
-    'vscode.openFolder', vscode.Uri.parse(folderUri(folder, remoteRepository)),
-    action === '在新窗口打开'
-  );
+  await openRemoteWorkspace(folder, remoteRepository, action === '在新窗口打开');
   }, error => logAsyncFailure('打开克隆目录失败', error));
 }
 
@@ -1924,32 +1952,6 @@ async function transferRemoteFileToLocal(
   });
 }
 
-async function stageCodexAttachment(uri: vscode.Uri): Promise<vscode.Uri | undefined> {
-  const location = parseRemoteUri(uri.toString());
-  const { folder } = await mountAndFolder(location.mountName);
-  const remotePath = remotePathForUri(folder, location.remotePath);
-  const session = await pool.get(folder.hostName);
-  const info = await session.stat(remotePath);
-  if (info.type !== 'file') throw new Error(`只能将普通文件添加到 Codex：${remotePath}`);
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'safs-codex-'));
-  const baseName = path.posix.basename(remotePath)
-    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '');
-  const safeName = /^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/i.test(baseName)
-    ? `_${baseName}` : baseName || 'attachment';
-  const target = path.join(directory, safeName);
-  let attached = false;
-  try {
-    attached = await transferRemoteFileToLocal(session, remotePath, {
-      size: info.size, mtimeMs: info.mtime
-    }, target, settings().get('agentBackendTimeoutMs', 0), true);
-    if (!attached) return;
-    codexAttachmentDirectories.add(directory);
-    return vscode.Uri.file(target);
-  } finally {
-    if (!attached) await rm(directory, { recursive: true, force: true });
-  }
-}
-
 async function downloadRemoteDirectory(
   session: SftpSession, remotePath: string, forcedLocalPath?: string,
   transferTimeoutMs?: number, secureLocalRoot?: string, requireRegularEntries = false, quiet = false
@@ -2348,9 +2350,7 @@ async function openAgentTerminalDirectory(): Promise<void> {
       setRemoteWorkspaceDisplayRoot(folder, resolved);
       await recordDirectoryHistory(vscodeContext, info.mount.name, resolved);
     },
-    open: ({ folder, resolved }, options) => vscode.commands.executeCommand(
-      'vscode.openFolder', vscode.Uri.parse(folderUri(folder, resolved)), options
-    )
+    open: ({ folder, resolved }, options) => openRemoteWorkspace(folder, resolved, options)
   });
 }
 
@@ -4680,8 +4680,21 @@ async function rememberMountRenames(renamed: Map<string, string>): Promise<void>
   );
 }
 
+function managedMixedRoots() {
+  const file = vscode.workspace.workspaceFile;
+  const roots = vscode.workspace.workspaceFolders;
+  if (file?.scheme !== 'file' || !isManagedWorkspace(vscodeContext.globalStorageUri.fsPath, file.fsPath)
+    || roots?.length !== 2 || roots[0].uri.scheme !== 'file' || roots[1].uri.scheme !== remoteFileSystemScheme
+    || path.relative(path.join(os.homedir(), '.safs', 'remote_workspace'), path.dirname(roots[0].uri.fsPath))) return undefined;
+  return { local: roots[0].uri.fsPath, remote: roots[1].uri };
+}
+
 /** Update legacy SAFS workspace URIs without converting single-folder windows to untitled workspaces. */
 async function refreshRemoteWorkspaceNames(): Promise<void> {
+  const mixed = managedMixedRoots();
+  // Reopening a single URI here would discard unrelated folders in a saved
+  // or untitled user workspace. Only SAFS owns the generated two-root layout.
+  if (vscode.workspace.workspaceFile && !mixed) return;
   await refreshWorkspaceUri(vscode.workspace.workspaceFolders ?? [], folder => {
     let location: RemoteUriLocation;
     try {
@@ -4691,13 +4704,16 @@ async function refreshRemoteWorkspaceNames(): Promise<void> {
     }
     const remoteFolder = registry?.get(location.mountName);
     if (!remoteFolder) return undefined;
+    if (mixed && !isWorkspaceUriPath(remoteFolder, location.remotePath)) return undefined;
     const remotePath = remotePathForUri(remoteFolder, location.remotePath);
     setRemoteWorkspaceDisplayRoot(remoteFolder, remotePath);
-    return vscode.Uri.parse(folderUri(remoteFolder, remotePath));
-  }, (folder, desired, options) => {
+    return vscode.Uri.parse(mixed ? labeledUri(remoteFolder, remotePath) : folderUri(remoteFolder, remotePath));
+  }, async (folder, desired, options) => {
     bridgeOutput?.info(`[工作区] 更新远程工作区显示名：${folder.name} → ${desired.authority}`);
-    return vscode.commands.executeCommand('vscode.openFolder', desired, options);
-  });
+    const location = parseRemoteUri(desired.toString());
+    const remote = registry.get(location.mountName);
+    if (remote) await openRemoteWorkspace(remote, remotePathForUri(remote, location.remotePath), options, !!mixed);
+  }, !!mixed);
 }
 
 /**
@@ -4727,6 +4743,12 @@ async function registerMountAliases(): Promise<void> {
     return;
   }
   await rememberMountAliases(collectMountAliases(config));
+  const mixed = managedMixedRoots();
+  if (!mixed) return;
+  const stored = parseRemoteUri(mixed.remote.toString()).mountName;
+  if (config.mounts.some(mount => mount.name === stored)) return;
+  const recovered = await recoverMixedMount(mixed.local, config);
+  if (recovered) await rememberMountAliases(new Map([[stored, recovered]]));
 }
 
 /** Generate the configuration identifier used by the hierarchical view. */
@@ -5731,7 +5753,7 @@ async function publishAgentWorkspace(context: vscode.ExtensionContext): Promise<
   const terminalCommandOnly = activeAgentCommandTerminal() !== undefined;
   const workspacePath = terminalCommandOnly ? agentCommandTerminalCwd! : editorWorkspacePath;
   const localRoot = localPlaceholderPath(folder, editorWorkspacePath);
-  const workspaceUri = folderUri(folder, workspacePath);
+  const workspaceUri = agentRouteUri(folder, workspacePath);
   await mkdir(localRoot, { recursive: true });
   const endpointId = folder.endpointKey ? createHash('sha256').update(folder.endpointKey).digest('hex') : undefined;
   const route = {
@@ -5812,7 +5834,7 @@ async function discoverBackgroundDirectories(
       const server = await createAgentBackendServer(context, mount.name, token, { remotePath, endpointKey });
       if (!active()) { await server.stop(); return; }
       const publisher = new AgentWorkspacePublisher(instanceId);
-      const workspaceUri = folderUri(folder, remotePath);
+      const workspaceUri = agentRouteUri(folder, remotePath);
       const localRoot = localPlaceholderPath(folder, remotePath);
       const renew = () => publisher.publish({
         focused: false, background: true, execution: 'remote', workspaceUri, endpointId,
@@ -6796,9 +6818,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
     { dispose: () => { void pool.close(); syncManager?.dispose(); } }
   );
-  await refreshRemoteWorkspaceNames().catch(error =>
-    logAsyncFailure('设置远程工作区显示名称失败', error));
-
   const uiOperations = new UiOperationGate();
   const command = (name: string, callback: (...args: never[]) => Promise<unknown>) => {
     context.subscriptions.push(vscode.commands.registerCommand(
@@ -6933,7 +6952,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     await deleteHostGroup(group as HostGroupItem);
     tree.refresh();
   });
-  command('openHistoryItem', async (item: HistoryItem) => {
+  command('openHistoryItem', async (entry: HistoryItem) => {
+    // A history button may still carry the old name after a live host rename.
+    const item = { ...entry, mountName: resolveMountAlias(entry.mountName, lastReadConfig, mountRenames) };
     const target = await historyOpenTarget({
       activeLocalDirectory: () => historySyncTask(item)?.localDir,
       isReady: (directory) => syncCoordinator?.isReady(item.mountName, item.path, directory),
@@ -6967,11 +6988,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     await writeLastRemoteDirectory(localRoot, folder.remoteRoot, item.path);
     setRemoteWorkspaceDisplayRoot(folder, item.path);
     await recordDirectoryHistory(vscodeContext, item.mountName, item.path);
-    await vscode.commands.executeCommand(
-      'vscode.openFolder',
-      vscode.Uri.parse(folderUri(folder, item.path)),
-      true
-    );
+    await openRemoteWorkspace(folder, item.path, true);
   });
   command('enableHistorySync', async (item: HistoryItem) => {
     await enableHistorySync(item);
@@ -7020,15 +7037,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   // Restore workspaces on startup
   await guard(restoreRemoteWorkspaces);
+  // The registry must contain the restored mounts before resolving a saved URI.
+  await refreshRemoteWorkspaceNames().catch(error =>
+    logAsyncFailure('设置远程工作区显示名称失败', error));
   await guard(restoreSyncedLocalWorkspaceTerminal);
-  const refreshRemoteWorkspaceContext = () => vscode.commands.executeCommand(
-    'setContext', 'safs.hasRemoteWorkspace',
-    (vscode.workspace.workspaceFolders ?? []).some(
-      folder => folder.uri.scheme === remoteFileSystemScheme
-    )
-  );
-  await refreshRemoteWorkspaceContext();
-  registerCodexFileDrop(context, stageCodexAttachment, guard);
   const gitScm = new RemoteGitScm(async (uri) => {
     const location = parseRemoteUri(uri.toString());
     const { folder } = await mountAndFolder(location.mountName);
@@ -7179,7 +7191,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }));
   context.subscriptions.push(
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
-      void refreshRemoteWorkspaceContext();
       void updateSyncStatusBar().catch((error) =>
         logAsyncFailure('同步状态栏刷新失败', error)
       );
@@ -7282,9 +7293,6 @@ export async function deactivate(): Promise<void> {
   if (agentWorkspaceHeartbeat) clearInterval(agentWorkspaceHeartbeat);
   if (agentIpcRouterHeartbeat) clearInterval(agentIpcRouterHeartbeat);
   await discoveryCleanup;
-  await Promise.all([...codexAttachmentDirectories].map(directory =>
-    rm(directory, { recursive: true, force: true }).catch(error => logAsyncFailure('清理 Codex 附件失败', error))
-  ));
   await backendLifecycle.stop();
   await mcpLifecycle.stop();
   backend = undefined;

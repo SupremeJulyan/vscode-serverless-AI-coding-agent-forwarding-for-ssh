@@ -200,15 +200,7 @@ export function parseRemoteUri(value: string): RemoteUriLocation {
   if (parsed.username || parsed.password || parsed.port) {
     throw new Error(`Invalid remote workspace URI: ${value}`);
   }
-  let queryMountName = parsed.searchParams.get('mount');
-  // Decode a saved, wholly escaped query only when normal parameter parsing
-  // failed. Otherwise literal &, + and % inside mount names must stay encoded.
-  if (!queryMountName) {
-    try {
-      const decodedQuery = new URLSearchParams(decodeURIComponent(parsed.search.slice(1)));
-      if (decodedQuery.get('hostLabel') === '1') queryMountName = decodedQuery.get('mount');
-    } catch { /* unrelated malformed preview metadata is not a connection identifier */ }
-  }
+  const queryMountName = mountNameFromQuery(parsed.search.slice(1));
   // `?mount=` 仅供参考：VS Code 可能把其中的 `=` 转义成 `%3D` 而取不到，所以
   // authority 必须是可还原的（十六进制，或由扩展登记过的转义形式）。
   const authorityName = decodeMountAuthority(decodeAuthority(parsed.hostname));
@@ -217,6 +209,18 @@ export function parseRemoteUri(value: string): RemoteUriLocation {
     mountName: resolveMountAlias(queryMountName || authorityName),
     remotePath: decodeRemotePath(parsed.pathname)
   };
+}
+
+export function mountNameFromQuery(query = ''): string | null {
+  const name = new URLSearchParams(query).get('mount');
+  if (name) return name;
+  // VS Code may escape the entire query on restore. Decode only after normal
+  // parsing fails so literal &, + and % inside a name remain intact.
+  try {
+    const decoded = new URLSearchParams(decodeURIComponent(query));
+    if (decoded.get('hostLabel') === '1') return decoded.get('mount');
+  } catch { /* unrelated malformed preview metadata */ }
+  return null;
 }
 
 export function isRemotePathInsideRoot(remoteRoot: string, candidate: string): boolean {

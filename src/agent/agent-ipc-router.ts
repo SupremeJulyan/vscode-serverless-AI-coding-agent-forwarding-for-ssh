@@ -2,7 +2,7 @@ import { createIpcServer, ipcRequest, listenIpc, IpcRequestError } from './agent
 import { operationMetric } from '../shared/operation-metric';
 import { createHash } from 'node:crypto';
 import {
-  DiscoveredAgentWorkspace, agentDiscoveryDirectories, discoverAgentWorkspaces
+  DiscoveredAgentWorkspace, agentDiscoveryDirectories, discoverAgentWorkspaces, matchesCliRoute, type RouteIdentity
 } from './agent-discovery';
 import { terminalCliOnlyCommandMessage } from './agent-operations';
 
@@ -36,18 +36,10 @@ export function workspaceIdFor(workspace: Pick<
     .slice(0, 16);
 }
 
-type RouteIdentity = Pick<DiscoveredAgentWorkspace,
-  'endpointId' | 'mountName' | 'host' | 'workspaceUri' | 'workspaceRoot' | 'localRoot' | 'terminalCommandOnly'>;
-
 // A live background registration owns the directory ID. Only a unique window
 // for that exact endpoint and directory can provide its editor context.
 export function matchingCliRoute(target: RouteIdentity, records: DiscoveredAgentWorkspace[], background: boolean) {
-  if (!target.endpointId || target.terminalCommandOnly) return undefined;
-  const matches = records.filter(record =>
-    !!record.background === background && record.agentInterface === 'cli' && !record.terminalCommandOnly
-    && record.endpointId === target.endpointId && record.mountName === target.mountName
-    && record.host === target.host && record.workspaceRoot === target.workspaceRoot
-    && record.workspaceUri === target.workspaceUri && record.localRoot === target.localRoot);
+  const matches = records.filter(record => !!record.background === background && matchesCliRoute(target, record));
   return matches.length === 1 ? matches[0] : undefined;
 }
 

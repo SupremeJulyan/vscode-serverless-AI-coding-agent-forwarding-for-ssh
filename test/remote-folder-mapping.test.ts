@@ -4,9 +4,27 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
-  isWorkspaceUriPath, remotePathForUri, workspacePathForRemote, RemoteFolder
+  isWorkspaceUriPath, placeholderPathForRemote, remotePathForUri, workspacePathForRemote, RemoteFolder
 } from '../src/ssh2/filesystem-provider';
 import { ensureAgentCwdPlaceholder, ensureAgentCwdSubdirectory } from '../src/agent/agent-cwd';
+
+test('mixed workspace preserves remote POSIX paths independently of local Agent directories', () => {
+  const root = '/home/share/user/Project #1';
+  const folder: RemoteFolder = {
+    mountName: 'dev', hostName: 'dev', remoteRoot: '/', mixedRoot: root,
+    workspaceRoot: '/c:/Users/Test/.safs/remote_workspace/dev',
+    legacyMappings: [{ workspaceRoot: '/c:/old', remoteRoot: root + '/src' }]
+  };
+  for (const file of [root, root + '/src/测试.txt']) {
+    assert.ok(isWorkspaceUriPath(folder, file));
+    assert.equal(remotePathForUri(folder, file), file);
+    assert.equal(workspacePathForRemote(folder, file), file);
+    assert.equal(placeholderPathForRemote(folder, file), folder.workspaceRoot + file);
+  }
+  for (const file of [root + '-other', root.toLowerCase(), root + '/../other']) {
+    assert.equal(isWorkspaceUriPath(folder, file), false);
+  }
+});
 
 test('port changes migrate a restored placeholder through its remote directory', () => {
   const oldRoot = '/c:/Users/juyan/.safs/remote_workspace/root@127.0.0.1@2223home';

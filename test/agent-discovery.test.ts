@@ -4,11 +4,38 @@ import * as path from 'node:path';
 import { mkdir, mkdtemp, readFile, writeFile, utimes, rm } from 'node:fs/promises';
 import * as os from 'node:os';
 import {
-  replaceDiscoveryRecord, AgentWorkspacePublisher, agentDiscoveryDirectory, discoverAgentWorkspaces, cleanupAgentWorkspaceRecords
+  replaceDiscoveryRecord, AgentWorkspacePublisher, agentDiscoveryDirectory, discoverAgentWorkspaces, cleanupAgentWorkspaceRecords,
+  visibleWorkspaceRecords, type DiscoveredAgentWorkspace
 } from '../src/agent/agent-discovery';
 
 test('discovery records use agent_discovery rather than remote workspace placeholders', () => {
   assert.equal(agentDiscoveryDirectory('/example'), path.join('/example', '.safs', 'agent_discovery'));
+});
+
+test('the sidebar shows real windows in place of their activation route and restores it after close', () => {
+  const editor: DiscoveredAgentWorkspace = {
+    version: 4, instanceId: 'editor', processId: 42, focused: true, agentInterface: 'cli',
+    execution: 'remote', endpointId: 'endpoint', host: 'dev', mountName: 'dev(alice)',
+    workspaceUri: 'safs://dev/project', workspaceRoot: '/project', localRoot: '/placeholder',
+    updatedAt: new Date().toISOString(), updatedAtMs: Date.now(), discoveryFile: ''
+  };
+  const owner = { ...editor, instanceId: 'background', background: true as const, processId: 12, focused: false };
+  const second = { ...editor, instanceId: 'second', processId: 43, focused: false };
+  assert.deepEqual(visibleWorkspaceRecords([owner]), [owner]);
+  for (let i = 0; i < 100; i++) {
+    assert.deepEqual(visibleWorkspaceRecords([owner, editor]), [editor]);
+    assert.deepEqual(visibleWorkspaceRecords([editor, owner, second]), [editor, second]);
+    assert.deepEqual(visibleWorkspaceRecords([second, owner]), [second]);
+    assert.deepEqual(visibleWorkspaceRecords([owner]), [owner]);
+  }
+  for (const change of [
+    { endpointId: undefined }, { endpointId: 'other' }, { mountName: 'other' }, { host: 'other' },
+    { workspaceRoot: '/other' }, { workspaceUri: 'safs://other/project' }, { localRoot: '/other' },
+    { terminalCommandOnly: true as const }, { agentInterface: 'mcp' as const }
+  ]) {
+    const unrelated = { ...editor, ...change };
+    assert.deepEqual(visibleWorkspaceRecords([owner, unrelated]), [owner, unrelated]);
+  }
 });
 
 test('cleanup removes abandoned records and partial writes, preserving live and fresh files', async t => {

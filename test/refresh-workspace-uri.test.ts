@@ -14,3 +14,14 @@ test('workspace refresh ignores local and equivalent URIs and reopens a renamed 
   }, async (...args) => { opened.push(args); });
   assert.deepEqual(opened, [[old, newer, { forceReuseWindow: true }]]);
 });
+
+test('mixed workspace refresh replaces a stale mount once even when the display label is unchanged', async () => {
+  const desired = { scheme: 'safs', path: '/project', authority: 'host', query: 'mount=new&hostLabel=1' };
+  const reopened: string[] = [];
+  for (const query of ['mount=old&hostLabel=1', encodeURIComponent(desired.query), desired.query]) {
+    await refreshWorkspaceUri([{ uri: { ...desired, query } }], () => desired, async folder => {
+      reopened.push(folder.uri.query);
+    }, true);
+  }
+  assert.deepEqual(reopened, ['mount=old&hostLabel=1']);
+});

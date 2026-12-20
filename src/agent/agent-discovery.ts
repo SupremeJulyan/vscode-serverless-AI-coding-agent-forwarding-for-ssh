@@ -93,6 +93,25 @@ export interface DiscoveredAgentWorkspace extends AgentWorkspaceRecord {
   updatedAtMs: number;
 }
 
+export type RouteIdentity = Pick<AgentWorkspaceRecord,
+  'endpointId' | 'mountName' | 'host' | 'workspaceUri' | 'workspaceRoot' | 'localRoot' | 'terminalCommandOnly'>;
+
+export function matchesCliRoute(target: RouteIdentity, record: AgentWorkspaceRecord): boolean {
+  return !!target.endpointId && !target.terminalCommandOnly && record.agentInterface === 'cli'
+    && !record.terminalCommandOnly && record.endpointId === target.endpointId
+    && record.mountName === target.mountName && record.host === target.host
+    && record.workspaceRoot === target.workspaceRoot && record.workspaceUri === target.workspaceUri
+    && record.localRoot === target.localRoot;
+}
+
+// CLI IDs belong to background routes, but focus/close must address the real
+// editor window. Keep every distinct window, even if several share a directory.
+export function visibleWorkspaceRecords(records: readonly DiscoveredAgentWorkspace[]): DiscoveredAgentWorkspace[] {
+  const windows = records.filter(record => !record.background);
+  return records.filter(record => !record.background || record.agentInterface !== 'cli'
+    || !windows.some(window => matchesCliRoute(record, window)));
+}
+
 export function readAgentWorkspaceRecord(
   filePath: string, now = Date.now()
 ): DiscoveredAgentWorkspace | undefined {

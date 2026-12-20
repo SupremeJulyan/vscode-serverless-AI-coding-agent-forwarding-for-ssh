@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
   agentDiscoveryDirectory, agentWorkspaceRecordMaxAgeMs, discoverAgentWorkspaces,
-  type DiscoveredAgentWorkspace
+  type DiscoveredAgentWorkspace, visibleWorkspaceRecords
 } from './agent-discovery';
 
 export const remoteWorkspacesViewId = 'safs.remoteWorkspaces';
@@ -20,7 +20,7 @@ export class RemoteWorkspacesViewProvider implements vscode.TreeDataProvider<Rem
   private expiryTimer: NodeJS.Timeout | undefined;
   private watchRetryTimer: NodeJS.Timeout | undefined;
   private changeCheck: Promise<void> = Promise.resolve();
-  private workspaces = discoverAgentWorkspaces();
+  private workspaces = visibleWorkspaceRecords(discoverAgentWorkspaces());
   private workspaceSignature = workspaceListSignature(this.workspaces);
 
   constructor() {
@@ -50,7 +50,7 @@ export class RemoteWorkspacesViewProvider implements vscode.TreeDataProvider<Rem
   refresh(): void { this.emitter.fire(undefined); }
 
   private refreshIfWorkspacesChanged(): void {
-    const workspaces = discoverAgentWorkspaces();
+    const workspaces = visibleWorkspaceRecords(discoverAgentWorkspaces());
     const signature = workspaceListSignature(workspaces);
     // A heartbeat changes the expiry deadline even when no labels changed.
     this.workspaces = workspaces;
@@ -144,7 +144,7 @@ export class RemoteWorkspacesViewProvider implements vscode.TreeDataProvider<Rem
   }
 
   private async requestWindowAction(instanceId: string, action: 'focus' | 'close'): Promise<void> {
-    const records = discoverAgentWorkspaces();
+    const records = visibleWorkspaceRecords(discoverAgentWorkspaces());
     if (!records.some(record => record.instanceId === instanceId)) {
       throw new Error('该远程工作区已关闭或登记已过期。');
     }
@@ -176,7 +176,7 @@ export class RemoteWorkspacesViewProvider implements vscode.TreeDataProvider<Rem
         await rm(file, { force: true }).catch(() => undefined);
         continue;
       }
-      const target = discoverAgentWorkspaces().find(record => record.instanceId === request.instanceId);
+      const target = visibleWorkspaceRecords(discoverAgentWorkspaces()).find(record => record.instanceId === request.instanceId);
       if (!target || target.processId !== process.pid) continue;
       // Claim the request before invoking a workbench action in the owning window.
       try { await unlink(file); } catch { continue; }
